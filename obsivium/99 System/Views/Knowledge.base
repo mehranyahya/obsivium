@@ -1,0 +1,77 @@
+filters:
+  and:
+  - file.ext == "md"
+  - '!file.inFolder("00 Inbox")'
+  - '!file.inFolder("99 System")'
+  - note.type != "pdf-extract"
+  - file.inFolder("40 Knowledge")
+properties:
+  file.name:
+    displayName: Name
+  note.type:
+    displayName: Type
+  note.status:
+    displayName: Status
+  note.date:
+    displayName: Date
+  formula.related_links:
+    displayName: Related
+  file.mtime:
+    displayName: Modified
+formulas:
+  related_items: if(note.related, list(note.related).filter(value), [])
+  related_links: if(note.related, list(note.related).filter(value).map(if(value && value.isType("link") && value.asFile(), value.asFile().asLink(value.asFile().basename), value)), [])
+views:
+- type: table
+  name: Topics
+  order:
+  - file.name
+  - note.date
+  - formula.related_links
+  filters: note.type == "topic"
+  sort:
+  - property: file.name
+    direction: ASC
+- type: table
+  name: Recent Notes
+  order:
+  - file.name
+  - note.date
+  - formula.related_links
+  filters: note.type == "knowledge"
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.mtime
+    direction: DESC
+- type: table
+  name: Exercises to Review
+  order:
+  - file.name
+  - note.status
+  - note.date
+  - formula.related_links
+  filters:
+    and:
+    - note.type == "exercise"
+    - note.status == "todo" || note.status == "review"
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.name
+    direction: ASC
+- type: table
+  name: Orphan Notes
+  order:
+  - file.name
+  - note.type
+  - note.date
+  filters:
+    and:
+    - note.type == "knowledge" || note.type == "exercise"
+    - formula.related_items.isEmpty()
+  sort:
+  - property: file.mtime
+    direction: DESC
+  - property: file.name
+    direction: ASC

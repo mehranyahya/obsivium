@@ -1,0 +1,58 @@
+filters:
+  and:
+  - file.ext == "md"
+  - '!file.inFolder("00 Inbox")'
+  - '!file.inFolder("99 System")'
+  - note.type != "pdf-extract"
+  - file.path != this.file.path
+properties:
+  file.name:
+    displayName: Name
+  note.status:
+    displayName: Status
+  note.session_no:
+    displayName: Session
+  note.date:
+    displayName: Date
+  formula.term_link:
+    displayName: Term
+  formula.course_link:
+    displayName: Course
+formulas:
+  term_paths: if(note.term, list(note.term).filter(value && value.isType("link") && value.asFile()).map(value.asFile().path), [])
+  course_paths: if(note.course, list(note.course).filter(value && value.isType("link") && value.asFile()).map(value.asFile().path), [])
+  term_link: if(note.term, list(note.term).filter(value).map(if(value && value.isType("link") && value.asFile(), value.asFile().asLink(value.asFile().basename), value)), [])
+  course_link: if(note.course, list(note.course).filter(value).map(if(value && value.isType("link") && value.asFile(), value.asFile().asLink(value.asFile().basename), value)), [])
+views:
+- type: table
+  name: Term Courses
+  order:
+  - file.name
+  - note.status
+  - note.date
+  filters:
+    and:
+    - file.inFolder("30 Areas/University/Courses")
+    - note.type == "course"
+    - formula.term_paths.contains(this.file.path)
+  sort:
+  - property: file.name
+    direction: ASC
+- type: table
+  name: Course Sessions
+  order:
+  - file.name
+  - note.session_no
+  - note.date
+  filters:
+    and:
+    - file.inFolder("30 Areas/University/Sessions")
+    - note.type == "session"
+    - formula.course_paths.contains(this.file.path)
+  sort:
+  - property: note.session_no
+    direction: ASC
+  - property: note.date
+    direction: ASC
+  - property: file.name
+    direction: ASC

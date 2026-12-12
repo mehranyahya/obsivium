@@ -1,0 +1,109 @@
+# Selective PDF to Markdown Extractor (`scripts/pdf_to_md.py`)
+
+Optional desktop helper for converting Persian, English, or scanned PDFs into chunked, resumable, searchable Obsidian Markdown notes using either the **Gemini API** (`google-genai`) or an **OpenAI-compatible gateway** (such as OpenRouter or regional proxies).
+
+Extracted notes are written to `obsivium/50 Library/PDF Extracts/` (created on demand when you run extraction) while keeping source PDFs in `obsivium/90 Attachments/PDFs/` untouched. All `obsivium/99 System/Views/*.base` dashboards explicitly filter out `type: pdf-extract` and `!file.inFolder("50 Library/PDF Extracts")`, so extracted files stay searchable in Obsidian Search (`Ctrl+Shift+F`) and Omnisearch (`Ctrl+Alt+F`) without cluttering reading queues.
+
+## Features
+
+- Dual backend support: **Native Gemini** (`google-genai`) and **OpenAI-compatible** HTTP APIs (standard library `urllib.request`, zero extra HTTP dependencies).
+- In-memory page chunking via `pypdf` (`--chunk-size`, default `6` pages). Large Gemini chunks (`> 15 MB`) stage temporarily in the external OS temp directory (never inside `obsivium/`), poll until `ACTIVE`, and delete the remote upload in `finally`.
+- Exponential backoff retries (up to 3 attempts) on transient `429`, `5xx`, timeout, and socket errors; immediate fail-fast on non-transient `4xx` errors.
+- Pure-Python Gregorian-to-Jalali conversion (`date_shamsi` in ASCII zero-padded `YYYY-MM-DD`, matching `ivium-dates`).
+- Atomic UTF-8 LF writes via an adjacent `.tmp` file and `os.replace()` with automatic orphan `.tmp` cleanup on failure (compatible with Syncthing `*.tmp` ignore rules).
+- Machine-readable `PROGRESS:<extracted>/<total>` and `OUTPUT:<vault-relative-md-path>` lines consumed by the `obsivium` Obsidian plugin.
+
+## Installation
+
+```bash
+pip install -r scripts/requirements.txt
+```
+
+Dependencies (`scripts/requirements.txt`):
+
+- `google-genai>=1.0.0` (loaded only when using the `gemini` provider)
+- `pypdf>=4.0.0`
+
+## Configuration (`.env` / Environment)
+
+Place environment variables in your shell or in `.env` at the repository root (`.env` is gitignored; shell variables take precedence).
+
+### 1. Native Gemini API
+
+```env
+GEMINI_API_KEY=YOUR_GEMINI_API_KEY
+# Optional proxy:
+# GEMINI_BASE_URL=https://your-gemini-proxy.example.com
+GEMINI_MODEL=gemini-2.5-flash
+```
+
+### 2. OpenRouter
+
+```env
+PDF_API_BASE_URL=https://openrouter.ai/api/v1
+OPENROUTER_API_KEY=YOUR_OPENROUTER_API_KEY
+PDF_API_MODEL=google/gemini-2.5-flash
+```
+
+### 3. Generic OpenAI-Compatible Proxy
+
+```env
+PDF_API_BASE_URL=https://api.example.com/v1
+PDF_API_KEY=YOUR_API_KEY
+PDF_API_MODEL=gemini-2.5-flash
+```
+
+Resolution order:
+- **Provider:** `--provider` > `PDF_API_PROVIDER` > `auto` (`openai` when `--base-url` / `PDF_API_BASE_URL` / `OPENAI_BASE_URL` is set, otherwise `gemini`).
+- **Model:** `--model` > `PDF_API_MODEL` > `GEMINI_MODEL` > (`google/gemini-2.5-flash` when host is strictly `openrouter.ai` or `*.openrouter.ai` over `http`/`https`, otherwise `gemini-2.5-flash`).
+- **OpenAI API key:** `PDF_API_KEY` > `OPENAI_API_KEY` > `OPENROUTER_API_KEY` > `GEMINI_API_KEY`.
+
+## CLI Usage
+
+```bash
+python scripts/pdf_to_md.py [input_path] [options]
+```
+
+- `input_path`: Path to a PDF file or directory (default: `obsivium/90 Attachments/PDFs/`).
+- `-o`, `--output-dir`: Destination folder for extracted `.md` notes (default: `obsivium/50 Library/PDF Extracts/`).
+- `-m`, `--model`: Model ID override.
+- `--provider`: `auto` (default), `gemini`, or `openai`.
+- `--base-url`: Base URL override.
+- `--timeout`: Request timeout in seconds for OpenAI-compatible APIs (default: `180`).
+- `-c`, `--chunk-size`: Pages per API request (default: `6`).
+- `-f`, `--force`: Re-extract from page 1 and overwrite existing extracts.
+
+### Examples
+
+Extract all PDFs in `obsivium/90 Attachments/PDFs/`:
+
+```bash
+python scripts/pdf_to_md.py
+```
+
+Extract a single lecture PDF with OpenRouter:
+
+```bash
+python scripts/pdf_to_md.py "obsivium/90 Attachments/PDFs/lecture-01.pdf" --provider openai --base-url "https://openrouter.ai/api/v1" --model "google/gemini-2.5-flash"
+```
+
+## Frontmatter Schema & Resumability
+
+Each extracted Markdown file stores:
+
+```yaml
+---
+type: pdf-extract
+source_pdf: "[[90 Attachments/PDFs/lecture-01.pdf]]"
+total_pages: 14
+extracted_pages: 14
+status: complete
+model: "gemini-2.5-flash"
+date: 2026-12-10
+date_shamsi: "1405-09-19"
+related: []
+---
+```
+
+- When `status` is `complete` (unless `--force` is passed), extraction is skipped and `OUTPUT:<path>` is emitted.
+- When `status` is `partial`, extraction resumes at `extracted_pages + 1` and preserves any existing `related` links already added to the partial note.

@@ -1,0 +1,93 @@
+filters:
+  and:
+  - file.ext == "md"
+  - '!file.inFolder("00 Inbox")'
+  - '!file.inFolder("99 System")'
+  - note.type != "pdf-extract"
+properties:
+  file.name:
+    displayName: Name
+  note.status:
+    displayName: Status
+  note.date:
+    displayName: Date
+  note.session_no:
+    displayName: Session
+  formula.term_link:
+    displayName: Term
+  formula.course_link:
+    displayName: Course
+  formula.related_links:
+    displayName: Related
+formulas:
+  term_link: if(note.term, list(note.term).filter(value).map(if(value && value.isType("link") && value.asFile(), value.asFile().asLink(value.asFile().basename), value)), [])
+  course_link: if(note.course, list(note.course).filter(value).map(if(value && value.isType("link") && value.asFile(), value.asFile().asLink(value.asFile().basename), value)), [])
+  related_links: if(note.related, list(note.related).filter(value).map(if(value && value.isType("link") && value.asFile(), value.asFile().asLink(value.asFile().basename), value)), [])
+  course_related_links: if(note.related, list(note.related).filter(value && value.isType("link") && value.asFile() && value.asFile().inFolder("30 Areas/University/Courses")), [])
+views:
+- type: table
+  name: Active Courses
+  order:
+  - file.name
+  - formula.term_link
+  - note.status
+  - note.date
+  filters:
+    and:
+    - file.inFolder("30 Areas/University/Courses")
+    - note.type == "course"
+    - note.status == "active"
+  sort:
+  - property: file.name
+    direction: ASC
+- type: table
+  name: Terms
+  order:
+  - file.name
+  - note.status
+  - note.date
+  filters:
+    and:
+    - file.inFolder("30 Areas/University/Terms")
+    - note.type == "term"
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.name
+    direction: ASC
+- type: table
+  name: Unsolved Exercises
+  order:
+  - file.name
+  - note.status
+  - note.date
+  - formula.related_links
+  filters:
+    and:
+    - file.inFolder("40 Knowledge")
+    - note.type == "exercise"
+    - note.status != "solved"
+    - '!formula.course_related_links.isEmpty()'
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.name
+    direction: ASC
+- type: table
+  name: Recent Sessions
+  order:
+  - file.name
+  - formula.course_link
+  - note.session_no
+  - note.date
+  filters:
+    and:
+    - file.inFolder("30 Areas/University/Sessions")
+    - note.type == "session"
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: note.session_no
+    direction: DESC
+  - property: file.name
+    direction: ASC

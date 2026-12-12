@@ -1,0 +1,91 @@
+filters:
+  and:
+  - file.ext == "md"
+  - '!file.inFolder("00 Inbox")'
+  - '!file.inFolder("99 System")'
+  - note.type != "pdf-extract"
+  - file.path != this.file.path
+  - formula.related_paths.contains(this.file.path)
+properties:
+  file.name:
+    displayName: Name
+  note.type:
+    displayName: Type
+  note.status:
+    displayName: Status
+  note.source_type:
+    displayName: Source Type
+  note.date:
+    displayName: Date
+  note.url:
+    displayName: URL
+  formula.related_links:
+    displayName: Related
+formulas:
+  related_paths: if(note.related, list(note.related).filter(value && value.isType("link") && value.asFile()).map(value.asFile().path), [])
+  related_links: if(note.related, list(note.related).filter(value).map(if(value && value.isType("link") && value.asFile(), value.asFile().asLink(value.asFile().basename), value)), [])
+views:
+- type: table
+  name: Related Notes
+  order:
+  - file.name
+  - note.date
+  - formula.related_links
+  filters:
+    and:
+    - file.inFolder("40 Knowledge")
+    - note.type == "knowledge"
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.name
+    direction: ASC
+- type: table
+  name: Related Exercises
+  order:
+  - file.name
+  - note.status
+  - note.date
+  - formula.related_links
+  filters:
+    and:
+    - file.inFolder("40 Knowledge")
+    - note.type == "exercise"
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.name
+    direction: ASC
+- type: table
+  name: Related Sources
+  order:
+  - file.name
+  - note.source_type
+  - note.status
+  - note.url
+  - note.date
+  filters:
+    and:
+    - file.inFolder("50 Library")
+    - '!file.inFolder("50 Library/PDF Extracts")'
+    - note.type == "source"
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.name
+    direction: ASC
+- type: table
+  name: Related Projects
+  order:
+  - file.name
+  - note.status
+  - note.date
+  filters:
+    and:
+    - file.inFolder("20 Projects")
+    - note.type == "project"
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.name
+    direction: ASC

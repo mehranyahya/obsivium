@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "0.1.0",
+  "name": "OBSIVIUM Inbox",
+  "behavior": "create",
+  "noteNameFormat": "{{title|safe_name}}",
+  "path": "00 Inbox",
+  "noteContentFormat": "{{content}}",
+  "properties": [
+    {
+      "name": "type",
+      "value": "source",
+      "type": "text"
+    },
+    {
+      "name": "source_type",
+      "value": "article",
+      "type": "text"
+    },
+    {
+      "name": "status",
+      "value": "to-read",
+      "type": "text"
+    },
+    {
+      "name": "url",
+      "value": "{{url}}",
+      "type": "text"
+    },
+    {
+      "name": "attachment",
+      "value": "",
+      "type": "text"
+    },
+    {
+      "name": "date",
+      "value": "{{date|date:\"YYYY-MM-DD\"}}",
+      "type": "date"
+    },
+    {
+      "name": "date_shamsi",
+      "value": "",
+      "type": "text"
+    },
+    {
+      "name": "aliases",
+      "value": "",
+      "type": "multitext"
+    },
+    {
+      "name": "related",
+      "value": "",
+      "type": "multitext"
+    }
+  ],
+  "triggers": []
+}

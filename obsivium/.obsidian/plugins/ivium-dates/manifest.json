@@ -1,0 +1,9 @@
+{
+  "id": "ivium-dates",
+  "name": "OBSIVIUM Dates",
+  "version": "1.2.0",
+  "minAppVersion": "1.5.0",
+  "description": "Optional local Gregorian and Jalali dates stored in plain note properties.",
+  "author": "OBSIVIUM",
+  "isDesktopOnly": false
+}

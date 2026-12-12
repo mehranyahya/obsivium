@@ -1,0 +1,7 @@
+* -text
+*.bat text eol=crlf
+
+obsivium/.obsidian/plugins/obsivium/*.js linguist-detectable=true linguist-vendored=false
+obsivium/.obsidian/plugins/ivium-dates/*.js linguist-detectable=true linguist-vendored=false
+obsivium/.obsidian/plugins/obsivium/*.css linguist-detectable=true linguist-vendored=false
+obsivium/.obsidian/snippets/*.css linguist-detectable=true linguist-vendored=false

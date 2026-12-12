@@ -1,0 +1,183 @@
+name: Release OBSIVIUM
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: release-obsivium
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Package obsivium.zip from explicit allowlist
+        run: |
+          set -euo pipefail
+          allowlist=(
+            "obsivium/.obsidian/app.json"
+            "obsivium/.obsidian/appearance.json"
+            "obsivium/.obsidian/bookmarks.json"
+            "obsivium/.obsidian/community-plugins.json"
+            "obsivium/.obsidian/core-plugins.json"
+            "obsivium/.obsidian/daily-notes.json"
+            "obsivium/.obsidian/hotkeys.json"
+            "obsivium/.obsidian/plugins/ivium-dates/main.js"
+            "obsivium/.obsidian/plugins/ivium-dates/manifest.json"
+            "obsivium/.obsidian/plugins/obsivium/main.js"
+            "obsivium/.obsidian/plugins/obsivium/manifest.json"
+            "obsivium/.obsidian/plugins/obsivium/styles.css"
+            "obsivium/.obsidian/snippets/ivium-calm.css"
+            "obsivium/.obsidian/snippets/ivium-font.css"
+            "obsivium/.obsidian/snippets/ivium-rtl.css"
+            "obsivium/.obsidian/templates.json"
+            "obsivium/.obsidian/types.json"
+            "obsivium/.stignore"
+            "obsivium/00 Home.md"
+            "obsivium/00 Inbox/.gitkeep"
+            "obsivium/10 Daily/.gitkeep"
+            "obsivium/20 Projects/.gitkeep"
+            "obsivium/30 Areas/.gitkeep"
+            "obsivium/30 Areas/University/Courses/.gitkeep"
+            "obsivium/30 Areas/University/Sessions/.gitkeep"
+            "obsivium/30 Areas/University/Terms/.gitkeep"
+            "obsivium/40 Knowledge/.gitkeep"
+            "obsivium/50 Library/.gitkeep"
+            "obsivium/90 Attachments/.gitkeep"
+            "obsivium/90 Attachments/PDFs/.gitkeep"
+            "obsivium/99 System/Assets/Fonts/AUTHORS.txt"
+            "obsivium/99 System/Assets/Fonts/OFL.txt"
+            "obsivium/99 System/Dashboards/Knowledge.md"
+            "obsivium/99 System/Dashboards/Library.md"
+            "obsivium/99 System/Dashboards/Projects.md"
+            "obsivium/99 System/Dashboards/University.md"
+            "obsivium/99 System/Reference/Sync and Recovery.md"
+            "obsivium/99 System/Templates/01 Knowledge.md"
+            "obsivium/99 System/Templates/02 Topic.md"
+            "obsivium/99 System/Templates/03 Exercise.md"
+            "obsivium/99 System/Templates/04 Source.md"
+            "obsivium/99 System/Templates/05 Project.md"
+            "obsivium/99 System/Templates/06 Area.md"
+            "obsivium/99 System/Templates/07 Daily.md"
+            "obsivium/99 System/Templates/08 Term.md"
+            "obsivium/99 System/Templates/09 Course.md"
+            "obsivium/99 System/Templates/10 Session.md"
+            "obsivium/99 System/Views/Entity-Context.base"
+            "obsivium/99 System/Views/Home.base"
+            "obsivium/99 System/Views/Knowledge.base"
+            "obsivium/99 System/Views/Library.base"
+            "obsivium/99 System/Views/Projects.base"
+            "obsivium/99 System/Views/University-Context.base"
+            "obsivium/99 System/Views/University.base"
+          )
+
+          stage="$RUNNER_TEMP/stage"
+          rm -rf "$stage" "$RUNNER_TEMP/obsivium.zip" "$RUNNER_TEMP/expected-files.txt"
+          mkdir -p "$stage"
+
+          for rel in "${allowlist[@]}"; do
+            if [ ! -f "$rel" ] || [ -L "$rel" ]; then
+              echo "Missing or invalid allowlisted file: $rel" >&2
+              exit 1
+            fi
+            install -D -m 0644 "$rel" "$stage/$rel"
+          done
+
+          if [ ! -f "LICENSE" ] || [ -L "LICENSE" ]; then
+            echo "Missing or invalid root LICENSE" >&2
+            exit 1
+          fi
+          install -D -m 0644 "LICENSE" "$stage/obsivium/LICENSE"
+
+          printf '%s\n' "${allowlist[@]}" "obsivium/LICENSE" > "$RUNNER_TEMP/expected-files.txt"
+          (
+            cd "$stage"
+            zip -X -9 -@ "$RUNNER_TEMP/obsivium.zip" < "$RUNNER_TEMP/expected-files.txt"
+          )
+
+      - name: Verify release archive
+        run: |
+          set -euo pipefail
+          zip_path="$RUNNER_TEMP/obsivium.zip"
+          unzip -t "$zip_path"
+
+          actual_sorted=$(unzip -Z1 "$zip_path" | LC_ALL=C sort)
+          expected_sorted=$(LC_ALL=C sort "$RUNNER_TEMP/expected-files.txt")
+
+          count=$(printf '%s\n' "$actual_sorted" | wc -l | tr -d '[:space:]')
+          if [ "$count" -ne 55 ]; then
+            echo "Expected exactly 55 entries in obsivium.zip, found $count" >&2
+            exit 1
+          fi
+
+          if ! diff -u <(printf '%s\n' "$expected_sorted") <(printf '%s\n' "$actual_sorted"); then
+            echo "Archive contents do not match explicit 55-file allowlist" >&2
+            exit 1
+          fi
+
+          verify_dir="$RUNNER_TEMP/verify-extract"
+          rm -rf "$verify_dir"
+          unzip -q "$zip_path" -d "$verify_dir"
+          extracted_count=$(find "$verify_dir" -type f | wc -l | tr -d '[:space:]')
+          if [ "$extracted_count" -ne 55 ]; then
+            echo "Expected 55 extracted files, found $extracted_count" >&2
+            exit 1
+          fi
+          cmp -s "LICENSE" "$verify_dir/obsivium/LICENSE"
+
+      - name: Publish rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="obsivium"
+          title="OBSIVIUM"
+          asset_path="$RUNNER_TEMP/obsivium.zip"
+
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${tag}" \
+              -f sha="$GITHUB_SHA" \
+              -F force=true >/dev/null
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/${tag}" \
+              -f sha="$GITHUB_SHA" >/dev/null
+          fi
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "$asset_path" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+            gh release edit "$tag" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$title" \
+              --draft=false \
+              --prerelease=false
+            extra_assets=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -vx 'obsivium.zip' || true)
+            while IFS= read -r extra; do
+              [ -n "$extra" ] || continue
+              gh release delete-asset "$tag" "$extra" --repo "$GITHUB_REPOSITORY" --yes
+            done <<< "$extra_assets"
+          else
+            gh release create "$tag" "$asset_path" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$title" \
+              --notes "Rolling release of the standalone OBSIVIUM vault (\`obsivium/\`)." \
+              --verify-tag
+          fi
+
+          assets=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          if [ "$assets" != "obsivium.zip" ]; then
+            echo "Unexpected release assets: $assets" >&2
+            exit 1
+          fi

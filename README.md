@@ -1,0 +1,57 @@
+# OBSIVIUM
+
+**An English-first, smart-BiDi Obsidian vault for coursework, projects, knowledge, and reading — offline-ready on Windows and Android.** All notes stay plain Markdown inside `obsivium/`, with dual Gregorian/Jalali dates, Obsidian Bases dashboards, `PDF++` / `NotebookLM` / selective OCR workflows, and zero external API requirements for daily note-taking.
+
+[Latest Release](https://github.com/mehranyahya/obsivium/releases/latest) · [Vault Home](obsivium/00%20Home.md) · [Sync & Recovery Guide](obsivium/99%20System/Reference/Sync%20and%20Recovery.md)
+
+## Vault Architecture
+
+### 8-Folder Skeleton
+
+- `obsivium/00 Inbox/` — Quick Capture notes and Obsidian Web Clipper imports
+- `obsivium/10 Daily/` — Dual-dated daily logs (`YYYY-MM-DD.md`)
+- `obsivium/20 Projects/` — Bounded outcome projects (`active`, `done`, `archived`)
+- `obsivium/30 Areas/` — Long-term areas + `University/{Terms,Courses,Sessions}/`
+- `obsivium/40 Knowledge/` — Flat store of `knowledge`, `topic`, and `exercise` (`EX - `) notes
+- `obsivium/50 Library/` — Flat store of `source` notes (`50 Library/PDF Extracts/` created on demand by OCR)
+- `obsivium/90 Attachments/` — Attachments and source PDFs (`90 Attachments/PDFs/`)
+- `obsivium/99 System/` — `Dashboards/`, `Templates/`, `Views/` (`.base`), `Reference/`, and `Assets/`
+
+### 10 Note Entities & 7 Obsidian Bases
+
+- **Templates (`99 System/Templates/`):** `01 Knowledge`, `02 Topic`, `03 Exercise`, `04 Source`, `05 Project`, `06 Area`, `07 Daily`, `08 Term`, `09 Course`, `10 Session`.
+- **Dashboards & Views (`99 System/Dashboards/` & `Views/*.base`):** `Home.base`, `University.base`, `Projects.base`, `Knowledge.base`, `Library.base`, `Entity-Context.base`, and `University-Context.base`.
+- **Smart BiDi Prose + Hard LTR Isolation (`ivium-rtl.css`):** English-first UI (`rightToLeft: false`) with automatic `unicode-bidi: plaintext` on prose lines/blocks and strict LTR isolation on code blocks, inline code, frontmatter, math, callout titles, metadata properties, and Bases tables.
+
+## Getting Started on Windows
+
+1. Download and extract `obsivium.zip` from the [Latest Release](https://github.com/mehranyahya/obsivium/releases/latest).
+2. In [Obsidian](https://obsidian.md/download), choose **Open folder as vault** and select the extracted `obsivium` folder, then click **Trust author and enable plugins**. Start at [00 Home.md](obsivium/00%20Home.md).
+3. *(Optional repository helper)* If you cloned or downloaded the full repository, run [Start-Setup.bat](Start-Setup.bat) from the repository root (executes [Setup-Windows.ps1](Setup-Windows.ps1)) to install **Omnisearch** and **Text Extractor** and copy `obsivium/.stignore` to the clipboard for Android Syncthing setup.
+4. *(Optional repository helper)* Import [web-clipper-inbox.json](web-clipper-inbox.json) into [Obsidian Web Clipper](https://obsidian.md/clipper) so web pages save straight to `00 Inbox/`.
+
+## Daily Workflows
+
+| Workflow | Shortcut / Action |
+| --- | --- |
+| Quick Capture | `Ctrl+Shift+Space` (or mobile pull-down action) creates an Inbox note with `date` & `date_shamsi` |
+| Expand Inbox Note | Run **Expand Note** (`obsivium:expand-note`) to choose a target entity, merge template properties/sections, and move cleanly |
+| Daily Note | `Ctrl+Alt+D` runs **Open Today's Daily Note** (`ivium-dates:open-dual-daily`), creating `10 Daily/YYYY-MM-DD.md` with `date_shamsi` in properties and `aliases` |
+| Course & Session | Use `New Course` inside a `term` (`<Term> - ...`) and `New Session` inside a `course` (auto-increments `session_no`) |
+| Insert RLM | Run **Insert RLM** (`obsivium:insert-rlm`) to toggle `\u200F` after Markdown prefixes (`>`, `#`, `-`, `1.`, `- [ ]`) on the current line or selection |
+| Search & Move | `Ctrl+O` (Quick Switcher), `Ctrl+Shift+F` (Search), `Ctrl+Alt+F` (Omnisearch), `Ctrl+M` (Move file) |
+
+## PDFs, NotebookLM & Selective OCR
+
+1. Store source PDFs in `obsivium/90 Attachments/PDFs/`.
+2. Use **PDF++** (if installed) for page links/annotations, or upload heavy textbooks to **NotebookLM** for Q&A while linking key notes back to `50 Library/`.
+3. *(Optional repository helper)* For scanned or reversed-text (`pdf.js`) Persian/English PDFs that need clean searchable local text, use a full repository checkout where [scripts/pdf_to_md.py](scripts/pdf_to_md.py) sits beside `obsivium/`, then run **Extract PDF Text** (`obsivium:extract-pdf-md`) on Desktop or run [scripts/pdf_to_md.py](scripts/pdf_to_md.py) ([CLI guide](scripts/README.md)). Outputs save atomically into `obsivium/50 Library/PDF Extracts/` and stay excluded from dashboard `.base` views.
+
+## Sync & Backups
+
+- Sync `obsivium/` between Windows and Android with **Syncthing / Syncthing-Fork** or **Remotely Save**; see [Sync and Recovery.md](obsivium/99%20System/Reference/Sync%20and%20Recovery.md).
+- *(Optional repository helper)* Create dated external backups anytime from PowerShell using [Backup-Vault.ps1](Backup-Vault.ps1) in the repository root:
+  ```powershell
+  .\Backup-Vault.ps1
+  ```
+- For AI assistant collaboration in the repository root, see [AGENTS.md](AGENTS.md).

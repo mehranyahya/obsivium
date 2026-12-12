@@ -1,0 +1,69 @@
+filters:
+  and:
+  - file.ext == "md"
+  - '!file.inFolder("00 Inbox")'
+  - '!file.inFolder("99 System")'
+  - note.type != "pdf-extract"
+  - file.inFolder("50 Library")
+  - '!file.inFolder("50 Library/PDF Extracts")'
+  - note.type == "source"
+properties:
+  file.name:
+    displayName: Title
+  note.source_type:
+    displayName: Source Type
+  note.status:
+    displayName: Status
+  note.date:
+    displayName: Date
+  note.url:
+    displayName: URL
+  formula.related_links:
+    displayName: Related
+formulas:
+  related_links: if(note.related, list(note.related).filter(value).map(if(value && value.isType("link") && value.asFile(), value.asFile().asLink(value.asFile().basename), value)), [])
+views:
+- type: table
+  name: Reading Queue
+  order:
+  - file.name
+  - note.source_type
+  - note.status
+  - note.url
+  - formula.related_links
+  filters: note.status == "to-read" || note.status == "reading"
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.name
+    direction: ASC
+- type: table
+  name: All Sources
+  order:
+  - file.name
+  - note.source_type
+  - note.status
+  - note.date
+  - note.url
+  - formula.related_links
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.name
+    direction: ASC
+- type: table
+  name: By Type
+  groupBy:
+    property: note.source_type
+    direction: ASC
+  order:
+  - file.name
+  - note.source_type
+  - note.status
+  - note.date
+  - note.url
+  sort:
+  - property: note.source_type
+    direction: ASC
+  - property: file.name
+    direction: ASC

@@ -1,0 +1,38 @@
+.ivium-capture-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.ivium-capture-buttons button {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 0.45rem 0.8rem;
+}
+
+.ivium-capture-buttons button:not(:disabled) {
+  cursor: pointer;
+  transition: color .15s ease, border-color .15s ease;
+}
+
+.ivium-capture-buttons button:not(.mod-cta):not(:disabled):hover {
+  color: var(--text-accent);
+  border-color: var(--interactive-accent);
+}
+
+.ivium-capture-buttons button:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 3px;
+}
+
+.ivium-capture-buttons button:disabled {
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ivium-capture-buttons button {
+    transition: none;
+  }
+}

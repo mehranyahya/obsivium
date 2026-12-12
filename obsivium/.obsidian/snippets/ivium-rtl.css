@@ -1,0 +1,58 @@
+/* Smart BiDi scoped strictly to note text inside an LTR-first vault. */
+.markdown-source-view.mod-cm6 .cm-line,
+.markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, blockquote) {
+  unicode-bidi: plaintext;
+  text-align: start;
+}
+
+/* Explicit Live Auto-BiDi overrides from the obsivium plugin. */
+.markdown-source-view.mod-cm6 .cm-line.ivium-bidi-rtl,
+.markdown-rendered .ivium-bidi-rtl {
+  direction: rtl;
+  unicode-bidi: isolate;
+  text-align: right;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.ivium-bidi-ltr,
+.markdown-rendered .ivium-bidi-ltr {
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+}
+
+.markdown-rendered :is(a.internal-link, a.external-link) {
+  unicode-bidi: isolate;
+}
+
+.bases-view,
+.bases-embed,
+.bases-table-container {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Explicit strict LTR opt-out via cssclasses: [ivium-ltr]. */
+.ivium-ltr.markdown-source-view.mod-cm6 .cm-line,
+.ivium-ltr .markdown-source-view.mod-cm6 .cm-line,
+.ivium-ltr.markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, blockquote),
+.ivium-ltr .markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, blockquote) {
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+}
+
+/* Hard LTR isolation for technical blocks, metadata, Bases, and callout headers. */
+.markdown-source-view.mod-cm6 .cm-line:is(.HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout),
+.markdown-source-view.mod-cm6 .cm-line :is(.cm-inline-code, .cm-table-widget),
+.markdown-source-view.mod-cm6 .cm-content :is(.HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout, .cm-inline-code, .cm-table-widget),
+.markdown-rendered.markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title),
+.math,
+mjx-container,
+.metadata-container,
+.bases-view,
+.bases-table,
+.callout-title {
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+}

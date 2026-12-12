@@ -1,0 +1,1793 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const EventEmitter = require('node:events');
+const fs = require('node:fs');
+const Module = require('node:module');
+const os = require('node:os');
+const path = require('node:path');
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+const MAIN_JS_PATH = path.join(REPO_ROOT, 'obsivium', '.obsidian', 'plugins', 'obsivium', 'main.js');
+const DATES_JS_PATH = path.join(REPO_ROOT, 'obsivium', '.obsidian', 'plugins', 'ivium-dates', 'main.js');
+const TEMPLATES_DIR = path.join(REPO_ROOT, 'obsivium', '99 System', 'Templates');
+
+function unquoteYamlScalar(raw) {
+  const s = raw.trim();
+  if (s === '' || s === 'null' || s === '~') return null;
+  if (s === '[]') return [];
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (/^-?\d+$/.test(s)) return Number(s);
+  if (s.startsWith('"') && s.endsWith('"')) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return s.slice(1, -1);
+    }
+  }
+  if (s.startsWith("'") && s.endsWith("'")) {
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  return s;
+}
+
+function mockParseYaml(yamlText) {
+  if (!yamlText || !yamlText.trim()) return {};
+  const lines = yamlText.split(/\r?\n/);
+  const out = {};
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const m = line.match(/^([A-Za-z0-9_.-]+):(.*)$/);
+    if (!m) continue;
+    const key = m[1];
+    const rest = m[2].trim();
+    if (rest === '') {
+      const items = [];
+      let j = i + 1;
+      while (j < lines.length && /^\s+-\s*/.test(lines[j])) {
+        items.push(unquoteYamlScalar(lines[j].replace(/^\s+-\s*/, '')));
+        j++;
+      }
+      if (items.length > 0) {
+        out[key] = items;
+        i = j - 1;
+      } else {
+        out[key] = null;
+      }
+    } else if (rest.startsWith('[') && rest.endsWith(']')) {
+      const inner = rest.slice(1, -1).trim();
+      out[key] = inner ? inner.split(',').map(part => unquoteYamlScalar(part)) : [];
+    } else {
+      out[key] = unquoteYamlScalar(rest);
+    }
+  }
+  return out;
+}
+
+function mockStringifyYaml(obj) {
+  const lines = [];
+  for (const [key, value] of Object.entries(obj || {})) {
+    if (value === undefined) continue;
+    if (value === null) {
+      lines.push(`${key}:`);
+    } else if (Array.isArray(value)) {
+      if (value.length === 0) {
+        lines.push(`${key}: []`);
+      } else {
+        lines.push(`${key}:`);
+        for (const item of value) {
+          lines.push(`  - ${typeof item === 'string' ? JSON.stringify(item) : String(item)}`);
+        }
+      }
+    } else if (typeof value === 'string') {
+      lines.push(`${key}: ${value === '' || /[:\[\]{}#&*!|>'"@`]/.test(value) ? JSON.stringify(value) : value}`);
+    } else {
+      lines.push(`${key}: ${String(value)}`);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
+function mockGetFrontMatterInfo(text) {
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!match) return { exists: false, frontmatter: '', contentStart: 0 };
+  return {
+    exists: true,
+    frontmatter: match[1],
+    contentStart: match[0].length,
+  };
+}
+
+function createObsidianMock({
+  isDesktopApp = true,
+  notices = [],
+  activeFile = null,
+  initialFiles = {},
+  pickedValue = null,
+  promptedTitle = null,
+  vaultBasePath = path.join(REPO_ROOT, 'obsivium'),
+} = {}) {
+  class Plugin {
+    constructor(app, manifest) {
+      this.app = app;
+      this.manifest = manifest;
+      this._commands = [];
+      this._events = [];
+      this._processors = new Map();
+      this._editorExtensions = [];
+      this._postProcessors = [];
+    }
+    addCommand(cmd) {
+      this._commands.push(cmd);
+      return cmd;
+    }
+    addRibbonIcon() {}
+    registerEvent(ref) {
+      this._events.push(ref);
+      return ref;
+    }
+    registerMarkdownCodeBlockProcessor(lang, handler) {
+      this._processors.set(lang, handler);
+    }
+    registerEditorExtension(ext) {
+      this._editorExtensions.push(ext);
+    }
+    registerMarkdownPostProcessor(handler) {
+      this._postProcessors.push(handler);
+    }
+  }
+
+  class Notice {
+    constructor(message, timeout) {
+      this.message = message;
+      this.timeout = timeout;
+      this.hidden = false;
+      this.updates = [message];
+      notices.push(this);
+    }
+    setMessage(msg) {
+      this.message = msg;
+      this.updates.push(msg);
+    }
+    hide() {
+      this.hidden = true;
+    }
+  }
+
+  class TFolder {
+    constructor(folderPath) {
+      this.path = folderPath || '/';
+    }
+  }
+
+  class TFile {
+    constructor(filePath) {
+      this._setPath(filePath);
+    }
+    _setPath(filePath) {
+      this.path = filePath;
+      const parts = filePath.split('/');
+      this.name = parts[parts.length - 1];
+      const dot = this.name.lastIndexOf('.');
+      this.extension = dot >= 0 ? this.name.slice(dot + 1) : '';
+      this.basename = dot >= 0 ? this.name.slice(0, dot) : this.name;
+      const parentPath = parts.slice(0, -1).join('/') || '/';
+      this.parent = new TFolder(parentPath);
+    }
+  }
+
+  const state = {
+    activeFile,
+    pickedValue,
+    promptedTitle,
+    titlePrompts: [],
+    pickerPrompts: [],
+    renameCalls: [],
+    processFrontMatterCalls: [],
+    files: new Map(),
+    contents: new Map(),
+    folders: new Set(['/', '00 Inbox', '10 Daily', '20 Projects', '30 Areas', '30 Areas/University', '30 Areas/University/Terms', '30 Areas/University/Courses', '30 Areas/University/Sessions', '40 Knowledge', '50 Library', '99 System', '99 System/Templates', '99 System/Views']),
+    localStorage: new Map(),
+  };
+
+  for (const [p, content] of Object.entries(initialFiles)) {
+    const f = new TFile(p);
+    state.files.set(p, f);
+    state.contents.set(p, content);
+  }
+
+  class SuggestModal {
+    constructor(app) {
+      this.app = app;
+    }
+    setPlaceholder(label) {
+      this.placeholder = label;
+    }
+    open() {
+      state.pickerPrompts.push({ placeholder: this.placeholder });
+      setTimeout(() => {
+        const chosen = typeof state.pickedValue === 'function'
+          ? state.pickedValue(this.items.map(i => i.item), this.placeholder)
+          : state.pickedValue;
+        if (chosen !== null && chosen !== undefined) {
+          this.onChooseSuggestion(typeof chosen === 'object' && 'value' in chosen ? chosen : { value: chosen, label: String(chosen) });
+        } else {
+          this.onClose();
+        }
+      }, 0);
+    }
+  }
+
+  class Modal {
+    constructor(app) {
+      this.app = app;
+      this.contentEl = {
+        empty() {},
+        createEl() {
+          return { style: {}, addEventListener() {} };
+        },
+        createDiv() {
+          return {
+            style: {},
+            createEl() {
+              return { style: {}, addEventListener() {} };
+            },
+          };
+        },
+      };
+    }
+    open() {
+      state.titlePrompts.push({
+        title: this.modalTitle,
+        placeholder: this.placeholder,
+        initialValue: this.initialValue,
+      });
+      setTimeout(() => {
+        const answer = typeof state.promptedTitle === 'function'
+          ? state.promptedTitle(this.initialValue, this.modalTitle)
+          : state.promptedTitle;
+        if (answer) {
+          this.settled = true;
+          this.resolve(answer);
+        } else {
+          this.onClose();
+        }
+      }, 0);
+    }
+    close() {}
+  }
+
+  class MarkdownView {}
+
+  const openedTabs = [];
+  const workspaceHandlers = new Map();
+
+  const workspace = {
+    getActiveFile: () => state.activeFile,
+    on: (name, cb) => {
+      if (!workspaceHandlers.has(name)) workspaceHandlers.set(name, []);
+      workspaceHandlers.get(name).push(cb);
+      return { name, cb };
+    },
+    getLeavesOfType: () => [],
+    getRightLeaf: () => null,
+    getLeaf: arg => ({
+      arg,
+      openFile: async file => {
+        openedTabs.push({ arg, file });
+      },
+    }),
+    getMostRecentLeaf: () => ({
+      openFile: async file => {
+        openedTabs.push({ arg: 'recent', file });
+      },
+    }),
+    onLayoutReady: () => {},
+  };
+
+  const vault = {
+    configDir: '.obsidian',
+    adapter: {
+      getBasePath: () => vaultBasePath,
+      exists: async p => state.files.has(p) || state.folders.has(p),
+      read: async p => {
+        if (!state.contents.has(p)) throw new Error(`Missing file: ${p}`);
+        return state.contents.get(p);
+      },
+    },
+    getFiles: () => Array.from(state.files.values()),
+    getAbstractFileByPath: p => {
+      if (state.files.has(p)) return state.files.get(p);
+      if (state.folders.has(p)) return new TFolder(p);
+      return null;
+    },
+    getMarkdownFiles: () => Array.from(state.files.values()).filter(f => f.extension === 'md'),
+    read: async file => {
+      if (!state.contents.has(file.path)) throw new Error(`Missing file: ${file.path}`);
+      return state.contents.get(file.path);
+    },
+    create: async (p, content) => {
+      if (state.files.has(p)) throw new Error(`Already exists: ${p}`);
+      const f = new TFile(p);
+      state.files.set(p, f);
+      state.contents.set(p, content);
+      return f;
+    },
+    process: async (file, fn) => {
+      const current = state.contents.get(file.path) ?? '';
+      const next = fn(current);
+      state.contents.set(file.path, next);
+      return next;
+    },
+    createFolder: async folderPath => {
+      state.folders.add(folderPath);
+    },
+    on: () => ({}),
+  };
+
+  const fileManager = {
+    processFrontMatter: async (file, fn) => {
+      state.processFrontMatterCalls.push(file.path);
+      const current = state.contents.get(file.path) ?? '';
+      const info = mockGetFrontMatterInfo(current);
+      const fm = info.exists ? mockParseYaml(info.frontmatter) : {};
+      const body = info.exists ? current.slice(info.contentStart) : current;
+      fn(fm);
+      const next = `---\n${mockStringifyYaml(fm)}---\n${body}`;
+      state.contents.set(file.path, next);
+    },
+    renameFile: async (file, newPath) => {
+      const oldPath = file.path;
+      state.renameCalls.push({ from: oldPath, to: newPath });
+      const content = state.contents.get(oldPath);
+      state.files.delete(oldPath);
+      state.contents.delete(oldPath);
+      file._setPath(newPath);
+      state.files.set(newPath, file);
+      state.contents.set(newPath, content);
+    },
+  };
+
+  const metadataCache = {
+    getFileCache: file => {
+      if (!file || !state.contents.has(file.path)) return null;
+      const info = mockGetFrontMatterInfo(state.contents.get(file.path));
+      return info.exists ? { frontmatter: mockParseYaml(info.frontmatter) } : {};
+    },
+    getFirstLinkpathDest: (linkpath, _from) => {
+      const clean = String(linkpath).replace(/\\/g, '/').replace(/\.md$/i, '');
+      for (const f of state.files.values()) {
+        if (f.path.replace(/\.md$/i, '') === clean || f.basename === clean) {
+          return f;
+        }
+      }
+      return null;
+    },
+  };
+
+  const app = {
+    workspace,
+    vault,
+    fileManager,
+    metadataCache,
+    loadLocalStorage: key => state.localStorage.get(key) ?? null,
+    saveLocalStorage: (key, val) => state.localStorage.set(key, val),
+  };
+
+  return {
+    obsidian: {
+      Plugin,
+      Notice,
+      Platform: { isDesktopApp },
+      SuggestModal,
+      Modal,
+      TFile,
+      TFolder,
+      MarkdownView,
+      parseYaml: mockParseYaml,
+      stringifyYaml: mockStringifyYaml,
+      getFrontMatterInfo: mockGetFrontMatterInfo,
+      normalizePath: p => String(p).replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\//, ''),
+    },
+    app,
+    state,
+    TFile,
+    openedTabs,
+    workspaceHandlers,
+  };
+}
+
+function loadModuleWithMocks(modulePath, { obsidian, fsMock, childProcessMock }) {
+  const loadedBuiltins = [];
+  const originalLoad = Module._load;
+  delete require.cache[require.resolve(modulePath)];
+
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'obsidian') return obsidian;
+    if (request === 'child_process') {
+      loadedBuiltins.push(request);
+      if (childProcessMock) return childProcessMock;
+    }
+    if (request === 'fs') {
+      loadedBuiltins.push(request);
+      if (fsMock) return fsMock;
+    }
+    if (request === 'path') {
+      loadedBuiltins.push(request);
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    const Exported = require(modulePath);
+    return { Exported, loadedBuiltins };
+  } finally {
+    Module._load = originalLoad;
+  }
+}
+
+function loadRealTemplates() {
+  const files = {};
+  for (const name of fs.readdirSync(TEMPLATES_DIR)) {
+    if (!name.endsWith('.md')) continue;
+    files[`99 System/Templates/${name}`] = fs.readFileSync(path.join(TEMPLATES_DIR, name), 'utf8');
+  }
+  return files;
+}
+
+function createFakeChild() {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stdout.setEncoding = () => {};
+  child.stderr = new EventEmitter();
+  child.stderr.setEncoding = () => {};
+  return child;
+}
+
+function createEditorMock(lines) {
+  const buf = [...lines];
+  let cursorFrom = { line: 0, ch: 0 };
+  let cursorTo = { line: 0, ch: 0 };
+  return {
+    buf,
+    setSelection(from, to) {
+      cursorFrom = from;
+      cursorTo = to;
+    },
+    getCursor(which) {
+      return which === 'to' ? cursorTo : cursorFrom;
+    },
+    getLine(lineNo) {
+      return buf[lineNo];
+    },
+    replaceRange(text, from, to) {
+      assert.equal(from.line, to.line);
+      const line = buf[from.line];
+      buf[from.line] = line.slice(0, from.ch) + text + line.slice(to.ch);
+    },
+  };
+}
+
+test('zero top-level Node built-in require() calls in obsivium and ivium-dates main.js', () => {
+  for (const jsPath of [MAIN_JS_PATH, DATES_JS_PATH]) {
+    const source = fs.readFileSync(jsPath, 'utf8');
+    const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    let depth = 0;
+    const topLevelRequires = [];
+    for (const line of stripped.split('\n')) {
+      if (depth === 0) {
+        for (const match of line.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+          topLevelRequires.push(match[1]);
+        }
+      }
+      for (const ch of line) {
+        if (ch === '{') depth++;
+        else if (ch === '}') depth = Math.max(0, depth - 1);
+      }
+    }
+    assert.deepEqual(topLevelRequires, ['obsidian'], `Unexpected top-level requires in ${jsPath}`);
+  }
+});
+
+test('mobile safety: Platform.isDesktopApp = false for both obsivium and ivium-dates', async () => {
+  const notices = [];
+  const env = createObsidianMock({
+    isDesktopApp: false,
+    notices,
+    initialFiles: loadRealTemplates(),
+  });
+
+  const { Exported: CapturePlugin, loadedBuiltins: captureBuiltins } = loadModuleWithMocks(
+    MAIN_JS_PATH,
+    { obsidian: env.obsidian },
+  );
+  const { Exported: DatesPlugin, loadedBuiltins: datesBuiltins } = loadModuleWithMocks(
+    DATES_JS_PATH,
+    { obsidian: env.obsidian },
+  );
+
+  const capture = new CapturePlugin(env.app, {});
+  const dates = new DatesPlugin(env.app, {});
+  capture.onload();
+  await dates.onload();
+
+  assert.deepEqual(captureBuiltins, []);
+  assert.deepEqual(datesBuiltins, []);
+  assert.equal(capture._commands.some(c => c.id === 'extract-pdf-md'), false);
+  assert.equal(env.workspaceHandlers.has('file-menu'), false);
+
+  const pdfFile = new env.TFile('90 Attachments/PDFs/lecture.pdf');
+  const originalLoad = Module._load;
+  const runtimeRequires = [];
+  Module._load = function spy(request, parent, isMain) {
+    runtimeRequires.push(request);
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    assert.equal(await capture.pickAndExtractPdf(), null);
+    assert.equal(await capture.extractPdf(pdfFile), null);
+  } finally {
+    Module._load = originalLoad;
+  }
+  assert.deepEqual(runtimeRequires, []);
+});
+
+test('all command IDs preserved & added; ivium-create tokens render canonical English labels', () => {
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles: loadRealTemplates() });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  const commandMap = new Map(plugin._commands.map(c => [c.id, c.name]));
+  const expectedCommands = {
+    'stream-capture': 'Quick Capture',
+    'create-note': 'New Knowledge',
+    'create-topic': 'New Topic',
+    'create-exercise': 'New Exercise',
+    'create-source': 'New Source',
+    'create-project': 'New Project',
+    'create-area': 'New Area',
+    'create-term': 'New Term',
+    'create-course': 'New Course',
+    'create-session': 'New Session',
+    'expand-note': 'Expand Note',
+    'resume-work': 'Resume Last Note',
+    'show-properties': 'Show Properties',
+    'extract-pdf-md': 'Extract PDF Text',
+    'insert-rlm': 'Insert RLM',
+  };
+  for (const [id, name] of Object.entries(expectedCommands)) {
+    assert.equal(commandMap.get(id), name);
+  }
+
+  const processor = plugin._processors.get('ivium-create');
+  assert.ok(processor);
+  const buttons = [];
+  const el = {
+    addClass() {},
+    createEl(tag, opts) {
+      assert.equal(tag, 'button');
+      const btn = { text: opts.text, disabled: false, addEventListener() {} };
+      buttons.push(btn);
+      return btn;
+    },
+  };
+  processor(
+    'stream note knowledge topic exercise source project area term course session expand resume properties',
+    el,
+    { sourcePath: '00 Home.md' },
+  );
+  assert.deepEqual(
+    buttons.map(b => b.text),
+    [
+      'Quick Capture',
+      'New Knowledge',
+      'New Knowledge',
+      'New Topic',
+      'New Exercise',
+      'New Source',
+      'New Project',
+      'New Area',
+      'New Term',
+      'New Course',
+      'New Session',
+      'Expand Note',
+      'Resume Last Note',
+      'Show Properties',
+    ],
+  );
+});
+
+test('creates all 9 template-backed entity kinds from real templates with EX guard and collision numbering', async () => {
+  const templates = loadRealTemplates();
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles: templates });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  const expectedDestinations = [
+    ['knowledge', 'Binary Trees', '40 Knowledge/Binary Trees.md', 'knowledge'],
+    ['topic', 'Algorithms Topic', '40 Knowledge/Algorithms Topic.md', 'topic'],
+    ['exercise', 'Binary Search', '40 Knowledge/EX - Binary Search.md', 'exercise'],
+    ['exercise', 'EX - Already Prefixed', '40 Knowledge/EX - Already Prefixed.md', 'exercise'],
+    ['exercise', 'ex - Lower Prefixed', '40 Knowledge/ex - Lower Prefixed.md', 'exercise'],
+    ['source', 'Clean Code', '50 Library/Clean Code.md', 'source'],
+    ['project', 'Vault Migration', '20 Projects/Vault Migration.md', 'project'],
+    ['area', 'University', '30 Areas/University.md', 'area'],
+    ['term', 'T4', '30 Areas/University/Terms/T4.md', 'term'],
+    ['course', 'T4 - AI', '30 Areas/University/Courses/T4 - AI.md', 'course'],
+    ['session', 'T4 - AI - Session 01', '30 Areas/University/Sessions/T4 - AI - Session 01.md', 'session'],
+  ];
+
+  for (const [kind, title, expectedPath, expectedType] of expectedDestinations) {
+    env.state.promptedTitle = title;
+    env.state.pickedValue = kind === 'session' ? items => items[0] : null;
+    const created = await plugin.request(kind, '00 Home.md');
+    assert.ok(created, `Failed creating ${kind}`);
+    assert.equal(created.path, expectedPath);
+    const content = env.state.contents.get(expectedPath);
+    const fm = mockParseYaml(mockGetFrontMatterInfo(content).frontmatter);
+    assert.equal(fm.type, expectedType);
+    assert.match(String(fm.date), /^\d{4}-\d{2}-\d{2}$/);
+    assert.match(String(fm.date_shamsi), /^\d{4}-\d{2}-\d{2}$/);
+    assert.equal(content.includes(`# ${created.basename}`), true);
+  }
+
+  // Cancelling course picker for session aborts cleanly
+  env.state.pickedValue = null;
+  assert.equal(await plugin.request('session', '00 Home.md'), null);
+
+  // Verify collision numbering produces "Name 2.md" and "Name 3.md"
+  env.state.promptedTitle = 'Binary Trees';
+  const dup2 = await plugin.request('knowledge', '00 Home.md');
+  assert.equal(dup2.path, '40 Knowledge/Binary Trees 2.md');
+  env.state.promptedTitle = 'Binary Trees';
+  const dup3 = await plugin.request('knowledge', '00 Home.md');
+  assert.equal(dup3.path, '40 Knowledge/Binary Trees 3.md');
+});
+
+test('context-aware creation: Course from Term, Project from Area, Knowledge/Exercise/Source from hosts, Session numbering', async () => {
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '30 Areas/University/Terms/T4.md': '---\ntype: term\nstatus: active\n---\n# T4\n',
+    '30 Areas/Health.md': '---\ntype: area\nstatus: active\n---\n# Health\n',
+    '30 Areas/University/Courses/T4 - AI.md': '---\ntype: course\nterm: "[[T4]]"\nstatus: active\n---\n# T4 - AI\n',
+    '30 Areas/University/Sessions/S1.md': '---\ntype: session\ncourse: "[[T4 - AI]]"\nsession_no: 2\n---\n',
+    '30 Areas/University/Sessions/S2.md': '---\ntype: session\ncourse: "[[30 Areas/University/Courses/T4 - AI|AI]]"\nsession_no: 4\n---\n',
+    '30 Areas/University/Sessions/S3.md': '---\ntype: session\ncourse: "[[T4 - AI#Notes]]"\nsession_no: invalid-no\n---\n',
+    '30 Areas/University/Sessions/S4.md': '---\ntype: session\ncourse: "[[T4 - AI]]"\nsession_no: -9\n---\n',
+    '30 Areas/University/Sessions/Other.md': '---\ntype: session\ncourse: "[[Other Course]]"\nsession_no: 99\n---\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  // 1) New Course from Term prefills "T4 - " and sets term: "[[T4]]"
+  env.state.promptedTitle = initial => {
+    assert.equal(initial, 'T4 - ');
+    return `${initial}Algorithms`;
+  };
+  const course = await plugin.request('course', '30 Areas/University/Terms/T4.md');
+  assert.equal(course.path, '30 Areas/University/Courses/T4 - Algorithms.md');
+  const courseFm = mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(course.path)).frontmatter);
+  assert.equal(courseFm.term, '[[T4]]');
+
+  // 2) New Project from Area sets related: ["[[Health]]"]
+  env.state.promptedTitle = 'Sleep Routine';
+  const proj = await plugin.request('project', '30 Areas/Health.md');
+  assert.equal(proj.path, '20 Projects/Sleep Routine.md');
+  const projFm = mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(proj.path)).frontmatter);
+  assert.deepEqual(projFm.related, ['[[Health]]']);
+
+  // 3) New Session from Course computes max + 1 = 5 using normalized wikilinks
+  env.state.promptedTitle = initial => {
+    assert.equal(initial, 'T4 - AI - Session 05');
+    return initial;
+  };
+  const session = await plugin.request('session', '30 Areas/University/Courses/T4 - AI.md');
+  assert.equal(session.path, '30 Areas/University/Sessions/T4 - AI - Session 05.md');
+  const sessionFm = mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(session.path)).frontmatter);
+  assert.equal(sessionFm.course, '[[T4 - AI]]');
+  assert.equal(sessionFm.session_no, 5);
+
+  // 4) New Exercise from Course adds [[T4 - AI]] to related and sets status: todo
+  env.state.promptedTitle = 'A-Star Search';
+  const ex = await plugin.request('exercise', '30 Areas/University/Courses/T4 - AI.md');
+  assert.equal(ex.path, '40 Knowledge/EX - A-Star Search.md');
+  const exFm = mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(ex.path)).frontmatter);
+  assert.equal(exFm.status, 'todo');
+  assert.deepEqual(exFm.related, ['[[T4 - AI]]']);
+});
+
+test('Expand Note merges Web Clipper and frontmatter-less Inbox notes cleanly without duplicate --- or embeds', async () => {
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '00 Inbox/Clipped Article.md':
+      '---\n' +
+      'type: source\n' +
+      'source_type: article\n' +
+      'status: to-read\n' +
+      'url: "https://example.com/post?a=1"\n' +
+      'attachment: ""\n' +
+      'date: 2026-12-10\n' +
+      'date_shamsi: ""\n' +
+      'aliases: []\n' +
+      'related:\n  - "[[Existing Topic]]"\n' +
+      '---\n\nClipped body paragraph.\n',
+    '00 Inbox/Raw Idea.md': 'Just a raw paragraph with no frontmatter.\n',
+    '00 Inbox/Greedy Algo.md': 'Solve greedy interval scheduling.\n',
+    '40 Knowledge/EX - Greedy Algo.md': '---\ntype: exercise\n---\nExisting collision.\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  // 1) Expand Web Clipper note to source
+  env.state.pickedValue = 'source';
+  const clipperFile = env.app.vault.getAbstractFileByPath('00 Inbox/Clipped Article.md');
+  await plugin.expand(clipperFile);
+  assert.equal(clipperFile.path, '50 Library/Clipped Article.md');
+  const clippedContent = env.state.contents.get('50 Library/Clipped Article.md');
+  assert.equal((clippedContent.match(/^---$/gm) || []).length, 2, 'Must have exactly one frontmatter block');
+  const clippedFm = mockParseYaml(mockGetFrontMatterInfo(clippedContent).frontmatter);
+  assert.equal(clippedFm.type, 'source');
+  assert.equal(clippedFm.source_type, 'article');
+  assert.equal(clippedFm.status, 'to-read');
+  assert.equal(clippedFm.url, 'https://example.com/post?a=1');
+  assert.equal(clippedFm.date, '2026-12-10');
+  assert.equal(clippedFm.date_shamsi, '1405-09-19');
+  assert.deepEqual(clippedFm.related, ['[[Existing Topic]]']);
+  assert.ok(clippedContent.includes('Clipped body paragraph.'));
+  assert.ok(clippedContent.includes('## Summary'));
+  assert.ok(clippedContent.includes('## Key Notes'));
+
+  // 2) Expand frontmatter-less note to project, then re-run expand to verify zero duplicate buttons/embeds
+  env.state.pickedValue = 'project';
+  const rawFile = env.app.vault.getAbstractFileByPath('00 Inbox/Raw Idea.md');
+  await plugin.expand(rawFile);
+  assert.equal(rawFile.path, '20 Projects/Raw Idea.md');
+  let rawContent = env.state.contents.get('20 Projects/Raw Idea.md');
+  assert.equal((rawContent.match(/^---$/gm) || []).length, 2);
+  assert.equal((rawContent.match(/```ivium-create/g) || []).length, 1);
+  assert.equal((rawContent.match(/Entity-Context\.base#Related Notes/g) || []).length, 1);
+
+  await plugin.expand(rawFile);
+  rawContent = env.state.contents.get('20 Projects/Raw Idea.md');
+  assert.equal((rawContent.match(/```ivium-create/g) || []).length, 1);
+  assert.equal((rawContent.match(/Entity-Context\.base#Related Notes/g) || []).length, 1);
+
+  // 3) Expand into exercise applies EX - prefix and resolves destination collision ("EX - Greedy Algo 2.md")
+  env.state.pickedValue = 'exercise';
+  const exFile = env.app.vault.getAbstractFileByPath('00 Inbox/Greedy Algo.md');
+  await plugin.expand(exFile);
+  assert.equal(exFile.path, '40 Knowledge/EX - Greedy Algo 2.md');
+  assert.ok(env.state.renameCalls.some(c => c.to === '40 Knowledge/EX - Greedy Algo 2.md'));
+});
+
+test('Expand Note concurrency lock releases on error and works across TFile rename', async () => {
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles: {} });
+  const file = new env.TFile('00 Inbox/Broken.md');
+  env.state.files.set(file.path, file);
+  env.state.contents.set(file.path, '---\ntype: knowledge\n---\nBody\n');
+  // Intentionally omit 01 Knowledge.md template so loadTemplate throws.
+
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  env.state.pickedValue = 'knowledge';
+  await assert.rejects(() => plugin.expand(file), /Template not found/);
+  assert.equal(plugin.expandingFiles.has(file), false);
+
+  // Lock prevents concurrent invocation on same TFile even if renamed mid-flight
+  plugin.expandingFiles.add(file);
+  file._setPath('40 Knowledge/Renamed.md');
+  const blocked = await plugin.expand(file);
+  assert.equal(blocked, null);
+  plugin.expandingFiles.delete(file);
+});
+
+test('Insert RLM toggles \\u200F after stacked Markdown block prefixes on single line and selection', () => {
+  const env = createObsidianMock({ isDesktopApp: true });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  const cases = [
+    ['Hello world', '\u200FHello world'],
+    ['- Bullet item', '- \u200FBullet item'],
+    ['1. Numbered item', '1. \u200FNumbered item'],
+    ['2) Paren numbered', '2) \u200FParen numbered'],
+    ['- [ ] Task item', '- [ ] \u200FTask item'],
+    ['- [x] Done item', '- [x] \u200FDone item'],
+    ['## Section Heading', '## \u200FSection Heading'],
+    ['> Blockquote text', '> \u200FBlockquote text'],
+    ['> - [ ] [[Link]]', '> - [ ] \u200F[[Link]]'],
+  ];
+
+  const editor = createEditorMock(cases.map(([input]) => input));
+  editor.setSelection({ line: 0, ch: 0 }, { line: cases.length - 1, ch: 5 });
+
+  // First toggle inserts \u200F
+  plugin.toggleRlm(editor);
+  assert.deepEqual(editor.buf, cases.map(([, expected]) => expected));
+
+  // Second toggle removes \u200F
+  plugin.toggleRlm(editor);
+  assert.deepEqual(editor.buf, cases.map(([input]) => input));
+
+  // Trailing newline selection (to.ch === 0) does not touch the unhighlighted next line
+  const ed2 = createEditorMock(['First', 'Second', 'Third']);
+  ed2.setSelection({ line: 0, ch: 0 }, { line: 2, ch: 0 });
+  plugin.toggleRlm(ed2);
+  assert.deepEqual(ed2.buf, ['\u200FFirst', '\u200FSecond', 'Third']);
+});
+
+test('Jalali boundary dates match across obsivium and ivium-dates, and openDaily updates properties + aliases without overwriting body', async () => {
+  const env = createObsidianMock({
+    isDesktopApp: false,
+    initialFiles: {
+      ...loadRealTemplates(),
+      '.obsidian/daily-notes.json': JSON.stringify({
+        folder: '10 Daily',
+        format: 'YYYY-MM-DD',
+        template: '99 System/Templates/07 Daily',
+      }),
+    },
+  });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const { Exported: DatesPlugin } = loadModuleWithMocks(DATES_JS_PATH, { obsidian: env.obsidian });
+
+  const boundaries = [
+    ['2025-03-20', '1403-12-30'],
+    ['2025-03-21', '1404-01-01'],
+    ['2026-03-20', '1404-12-29'],
+    ['2026-03-21', '1405-01-01'],
+    ['2026-12-10', '1405-09-19'],
+  ];
+  for (const [g, j] of boundaries) {
+    assert.equal(CapturePlugin.gregorianToJalali(g), j, `obsivium mismatch for ${g}`);
+    assert.equal(DatesPlugin.gregorianToJalali(g), j, `ivium-dates mismatch for ${g}`);
+  }
+
+  const dates = new DatesPlugin(env.app, {});
+  await dates.onload();
+
+  const today = DatesPlugin.localToday();
+  const expectedShamsi = DatesPlugin.gregorianToJalali(today);
+
+  // 1) Creates today's daily note from real 07 Daily.md template
+  await dates.openDaily();
+  const dailyPath = `10 Daily/${today}.md`;
+  const created = env.state.contents.get(dailyPath);
+  assert.ok(created);
+  const fm1 = mockParseYaml(mockGetFrontMatterInfo(created).frontmatter);
+  assert.equal(fm1.type, 'daily');
+  assert.equal(fm1.date, today);
+  assert.equal(fm1.date_shamsi, expectedShamsi);
+  assert.deepEqual(fm1.aliases, [expectedShamsi]);
+  assert.equal('related' in fm1, false);
+  assert.ok(created.includes(`# ${today}`));
+  assert.ok(created.includes('## Focus'));
+
+  // 2) Add custom body & alias, then run openDaily again: preserves body and existing alias without duplicating date_shamsi
+  env.state.contents.set(
+    dailyPath,
+    `---\ntype: daily\ndate: ${today}\ndate_shamsi: ""\naliases:\n  - "My Custom Day"\n---\n\n# ${today}\n\n## Focus\n\nKeep my precious notes!\n`,
+  );
+  await dates.openDaily();
+  const updated = env.state.contents.get(dailyPath);
+  assert.ok(updated.includes('Keep my precious notes!'));
+  const fm2 = mockParseYaml(mockGetFrontMatterInfo(updated).frontmatter);
+  assert.equal(fm2.date_shamsi, expectedShamsi);
+  assert.deepEqual(fm2.aliases, ['My Custom Day', expectedShamsi]);
+
+  await dates.openDaily();
+  const fm3 = mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(dailyPath)).frontmatter);
+  assert.deepEqual(fm3.aliases, ['My Custom Day', expectedShamsi]);
+});
+
+test('Extract PDF Text: TFile lock, PROGRESS/OUTPUT buffering, python -> py -3 fallback, and clean failure cleanup', async () => {
+  const notices = [];
+  const mdPath = '50 Library/PDF Extracts/lecture.md';
+  const env = createObsidianMock({ isDesktopApp: true, notices });
+  const pdfFile = new env.TFile('90 Attachments/PDFs/lecture.pdf');
+  const mdFile = new env.TFile(mdPath);
+  env.state.files.set(pdfFile.path, pdfFile);
+  env.state.files.set(mdFile.path, mdFile);
+
+  const spawns = [];
+  let childRef = null;
+  const childProcessMock = {
+    spawn(command, args, options) {
+      childRef = createFakeChild();
+      spawns.push({ command, args, options });
+      if (command === 'python' && spawns.length === 1) {
+        return childRef;
+      }
+      process.nextTick(() => {
+        if (command === 'python') {
+          const err = new Error('ENOENT');
+          err.code = 'ENOENT';
+          childRef.emit('error', err);
+          childRef.emit('close', null);
+        } else {
+          childRef.stdout.emit('data', `PROGRESS:2/2\nOUTPUT:${mdPath}\n`);
+          childRef.emit('close', 0);
+        }
+      });
+      return childRef;
+    },
+  };
+  const fsMock = { existsSync: () => true };
+
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  const originalLoad = Module._load;
+  Module._load = function mocked(request, parent, isMain) {
+    if (request === 'child_process') return childProcessMock;
+    if (request === 'fs') return fsMock;
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+  try {
+    // Case 1: Concurrent lock keyed by TFile reference (survives rename) & chunked stdout
+    const firstPromise = plugin.extractPdf(pdfFile);
+    pdfFile._setPath('90 Attachments/PDFs/lecture-renamed.pdf');
+    const secondResult = await plugin.extractPdf(pdfFile);
+    assert.equal(secondResult, null);
+    assert.equal(spawns.length, 1);
+
+    childRef.stdout.emit('data', 'PROGR');
+    childRef.stdout.emit('data', `ESS:1/2\nOUTPUT:${mdPath}\n`);
+    childRef.emit('close', 0);
+
+    assert.equal(await firstPromise, mdPath);
+    assert.equal(plugin.activePdfExtractions.has(pdfFile), false);
+    assert.equal(notices[0].hidden, true);
+    assert.equal(env.openedTabs.length, 1);
+
+    // Case 2: python -> py -3 fallback on win32
+    const res2 = await plugin.extractPdf(pdfFile);
+    assert.equal(res2, mdPath);
+    assert.equal(spawns[2].command, 'py');
+    assert.equal(spawns[2].args[0], '-3');
+    assert.equal(plugin.activePdfExtractions.has(pdfFile), false);
+
+    // Case 3: non-zero exit error releases TFile lock cleanly
+    childProcessMock.spawn = () => {
+      const child = createFakeChild();
+      process.nextTick(() => {
+        child.stderr.emit('data', 'Error: GEMINI_API_KEY is not set.\n');
+        child.emit('close', 1);
+      });
+      return child;
+    };
+    const resErr = await plugin.extractPdf(pdfFile);
+    assert.equal(resErr, null);
+    assert.equal(plugin.activePdfExtractions.has(pdfFile), false);
+    assert.match(notices[notices.length - 1].message, /GEMINI_API_KEY is not set/);
+  } finally {
+    Module._load = originalLoad;
+    if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
+  }
+});
+
+test('Persian ZWNJ and mixed Persian+English creation preserves characters, EX - prefix, and collision numbering', async () => {
+  const env = createObsidianMock({
+    isDesktopApp: true,
+    initialFiles: loadRealTemplates(),
+  });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  const zwnjTitle = 'شرایط مشتق\u200Cپذیری';
+  const mixedTitle = 'تحلیل الگوریتم QuickSort';
+
+  // 1) New Exercise with Persian ZWNJ title adds EX - prefix and preserves \u200C
+  env.state.promptedTitle = zwnjTitle;
+  const ex1 = await plugin.request('exercise', '00 Home.md');
+  assert.ok(ex1);
+  assert.equal(ex1.path, `40 Knowledge/EX - ${zwnjTitle}.md`);
+  assert.equal(ex1.basename, `EX - ${zwnjTitle}`);
+  assert.equal(ex1.basename.includes('\u200C'), true);
+  const ex1Content = env.state.contents.get(ex1.path);
+  const ex1Fm = mockParseYaml(mockGetFrontMatterInfo(ex1Content).frontmatter);
+  assert.equal(ex1Fm.type, 'exercise');
+  assert.equal(ex1Fm.status, 'todo');
+  assert.equal(ex1Content.includes(`# EX - ${zwnjTitle}`), true);
+
+  // 2) Duplicate New Exercise with same Persian ZWNJ title increments to "EX - <Title> 2.md"
+  env.state.promptedTitle = zwnjTitle;
+  const ex2 = await plugin.request('exercise', '00 Home.md');
+  assert.ok(ex2);
+  assert.equal(ex2.path, `40 Knowledge/EX - ${zwnjTitle} 2.md`);
+  assert.equal(ex2.basename.includes('\u200C'), true);
+  assert.equal(env.state.contents.get(ex2.path).includes(`# EX - ${zwnjTitle} 2`), true);
+
+  // 3) Already-prefixed duplicate New Exercise does not double-prefix and increments to "EX - <Title> 3.md"
+  env.state.promptedTitle = `EX - ${zwnjTitle}`;
+  const ex3 = await plugin.request('exercise', '00 Home.md');
+  assert.ok(ex3);
+  assert.equal(ex3.path, `40 Knowledge/EX - ${zwnjTitle} 3.md`);
+
+  // 4) Mixed Persian + English knowledge note preserves full title and collides cleanly
+  env.state.promptedTitle = mixedTitle;
+  const k1 = await plugin.request('knowledge', '00 Home.md');
+  assert.ok(k1);
+  assert.equal(k1.path, `40 Knowledge/${mixedTitle}.md`);
+  const k1Content = env.state.contents.get(k1.path);
+  const k1Fm = mockParseYaml(mockGetFrontMatterInfo(k1Content).frontmatter);
+  assert.equal(k1Fm.type, 'knowledge');
+  assert.equal(k1Content.includes(`# ${mixedTitle}`), true);
+
+  env.state.promptedTitle = mixedTitle;
+  const k2 = await plugin.request('knowledge', '00 Home.md');
+  assert.ok(k2);
+  assert.equal(k2.path, `40 Knowledge/${mixedTitle} 2.md`);
+});
+
+test('Expand Note handles Persian ZWNJ, mixed titles, collision numbering, and moves exclusively via app.fileManager.renameFile', async () => {
+  const zwnjTitle = 'شرایط مشتق\u200Cپذیری';
+  const mixedTitle = 'تحلیل الگوریتم QuickSort';
+  const inboxZwnjPath = `00 Inbox/${zwnjTitle}.md`;
+  const inboxMixedPath = `00 Inbox/${mixedTitle}.md`;
+  const linkerPath = '40 Knowledge/حسابان پیشرفته.md';
+
+  const env = createObsidianMock({
+    isDesktopApp: true,
+    initialFiles: {
+      ...loadRealTemplates(),
+      [inboxZwnjPath]:
+        '---\n' +
+        'type: knowledge\n' +
+        'date: 2026-12-10\n' +
+        'date_shamsi: ""\n' +
+        'aliases: []\n' +
+        'related: []\n' +
+        '---\n\nتعریف مشتق چپ و راست با نیم\u200Cفاصله.\n',
+      [inboxMixedPath]: 'مقایسه زمانی اجرای QuickSort در حالت میانگین.\n',
+      [linkerPath]: `---\ntype: knowledge\n---\n\nSee [[${zwnjTitle}]] and [[00 Inbox/${zwnjTitle}|مشتق]].\n`,
+    },
+  });
+
+  // Track vault mutations and simulate Obsidian's link-updating behavior inside fileManager.renameFile
+  let expandCreateCalls = 0;
+  let expandDeleteCalls = 0;
+  let expandTrashCalls = 0;
+  let expandVaultRenameCalls = 0;
+  const renameFileSpies = [];
+
+  const origCreate = env.app.vault.create;
+  env.app.vault.create = async (...args) => {
+    expandCreateCalls++;
+    return origCreate(...args);
+  };
+  env.app.vault.delete = async () => {
+    expandDeleteCalls++;
+    throw new Error('Expand Note must not delete files');
+  };
+  env.app.vault.trash = async () => {
+    expandTrashCalls++;
+    throw new Error('Expand Note must not trash files');
+  };
+  env.app.vault.rename = async () => {
+    expandVaultRenameCalls++;
+    throw new Error('Expand Note must use app.fileManager.renameFile instead of vault.rename');
+  };
+
+  const origRenameFile = env.app.fileManager.renameFile;
+  env.app.fileManager.renameFile = async (file, newPath) => {
+    const oldPath = file.path;
+    const oldBase = file.basename;
+    renameFileSpies.push({ file, from: oldPath, to: newPath });
+    await origRenameFile(file, newPath);
+    const newBase = file.basename;
+    // Simulate Obsidian updating incoming wikilinks when fileManager.renameFile runs
+    for (const [p, text] of env.state.contents.entries()) {
+      if (p === newPath || typeof text !== 'string') continue;
+      const updated = text
+        .replaceAll(`[[${oldPath.replace(/\.md$/i, '')}|`, `[[${newBase}|`)
+        .replaceAll(`[[${oldPath.replace(/\.md$/i, '')}]]`, `[[${newBase}]]`)
+        .replaceAll(`[[${oldBase}|`, `[[${newBase}|`)
+        .replaceAll(`[[${oldBase}]]`, `[[${newBase}]]`);
+      if (updated !== text) env.state.contents.set(p, updated);
+    }
+  };
+
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  // 1) Expand Persian ZWNJ Inbox note to exercise -> moves via renameFile to EX - <Title>.md and preserves incoming wikilinks
+  env.state.pickedValue = 'exercise';
+  const zwnjFile = env.app.vault.getAbstractFileByPath(inboxZwnjPath);
+  await plugin.expand(zwnjFile);
+
+  const expectedExPath = `40 Knowledge/EX - ${zwnjTitle}.md`;
+  assert.equal(zwnjFile.path, expectedExPath);
+  assert.equal(zwnjFile.basename.includes('\u200C'), true);
+  assert.equal(env.app.vault.getAbstractFileByPath(inboxZwnjPath), null);
+  assert.equal(env.app.vault.getAbstractFileByPath(expectedExPath), zwnjFile);
+  assert.equal(expandCreateCalls, 0);
+  assert.equal(expandDeleteCalls, 0);
+  assert.equal(expandTrashCalls, 0);
+  assert.equal(expandVaultRenameCalls, 0);
+  assert.equal(renameFileSpies.length, 1);
+  assert.equal(renameFileSpies[0].file, zwnjFile);
+  assert.equal(renameFileSpies[0].from, inboxZwnjPath);
+  assert.equal(renameFileSpies[0].to, expectedExPath);
+
+  const exContent = env.state.contents.get(expectedExPath);
+  const exFm = mockParseYaml(mockGetFrontMatterInfo(exContent).frontmatter);
+  assert.equal(exFm.type, 'exercise');
+  assert.equal(exFm.status, 'todo');
+  assert.equal(exFm.date_shamsi, '1405-09-19');
+  assert.equal(exContent.includes('تعریف مشتق چپ و راست با نیم\u200Cفاصله.'), true);
+  assert.equal(exContent.includes('## Problem'), true);
+
+  const updatedLinker = env.state.contents.get(linkerPath);
+  assert.equal(updatedLinker.includes(`[[EX - ${zwnjTitle}]]`), true);
+  assert.equal(updatedLinker.includes(`[[EX - ${zwnjTitle}|مشتق]]`), true);
+
+  // 2) Duplicate collision when expanding another Persian ZWNJ note to exercise -> EX - <Title> 2.md
+  const dupInboxFile = new env.TFile(inboxZwnjPath);
+  env.state.files.set(inboxZwnjPath, dupInboxFile);
+  env.state.contents.set(inboxZwnjPath, 'تمرین دوم مشتق\u200Cپذیری.\n');
+  env.state.pickedValue = 'exercise';
+  await plugin.expand(dupInboxFile);
+
+  const expectedDupPath = `40 Knowledge/EX - ${zwnjTitle} 2.md`;
+  assert.equal(dupInboxFile.path, expectedDupPath);
+  assert.equal(dupInboxFile.basename.includes('\u200C'), true);
+  assert.equal(expandCreateCalls, 0);
+  assert.equal(expandDeleteCalls, 0);
+  assert.equal(renameFileSpies[1].file, dupInboxFile);
+  assert.equal(renameFileSpies[1].to, expectedDupPath);
+
+  // 3) Expand mixed Persian + English note to knowledge -> moves cleanly via renameFile
+  env.state.pickedValue = 'knowledge';
+  const mixedFile = env.app.vault.getAbstractFileByPath(inboxMixedPath);
+  await plugin.expand(mixedFile);
+
+  const expectedMixedPath = `40 Knowledge/${mixedTitle}.md`;
+  assert.equal(mixedFile.path, expectedMixedPath);
+  assert.equal(expandCreateCalls, 0);
+  assert.equal(expandDeleteCalls, 0);
+  assert.equal(renameFileSpies[2].file, mixedFile);
+  assert.equal(renameFileSpies[2].from, inboxMixedPath);
+  assert.equal(renameFileSpies[2].to, expectedMixedPath);
+  const mixedContent = env.state.contents.get(expectedMixedPath);
+  const mixedFm = mockParseYaml(mockGetFrontMatterInfo(mixedContent).frontmatter);
+  assert.equal(mixedFm.type, 'knowledge');
+  assert.equal(mixedContent.includes('مقایسه زمانی اجرای QuickSort در حالت میانگین.'), true);
+  assert.equal(mixedContent.includes('## Summary'), true);
+});
+
+test('detectLineDirection handles Persian/English majority, wikilinks, HTML, inline code, URLs, tags, and explicit RLM/LRM', () => {
+  const env = createObsidianMock({ isDesktopApp: false });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const { detectLineDirection } = CapturePlugin;
+
+  assert.equal(detectLineDirection('این یک متن کاملاً فارسی است'), 'rtl');
+  assert.equal(detectLineDirection('This is a purely English sentence'), 'ltr');
+
+  // Long English un-aliased wikilink must not hijack short Persian prose
+  assert.equal(detectLineDirection('- [[T4 - Computer Architecture]] جلسه اول'), 'rtl');
+  // Aliased wikilink keeps visible Persian alias
+  assert.equal(detectLineDirection('- [[T4 - Computer Architecture|معماری کامپیوتر]]'), 'rtl');
+  // English after un-aliased wikilink stays LTR
+  assert.equal(detectLineDirection('- [[T4 - Computer Architecture]] see chapter 3'), 'ltr');
+
+  // Standalone wikilink fallback
+  assert.equal(detectLineDirection('- [[T4 - Computer Architecture]]'), 'ltr');
+  assert.equal(detectLineDirection('- [[شرایط مشتق\u200Cپذیری]]'), 'rtl');
+  assert.equal(detectLineDirection('- [[40 Knowledge/شرایط مشتق\u200Cپذیری]]'), 'rtl');
+  assert.equal(detectLineDirection('- [[30 Areas/University/Courses/T4 - Algorithms]]'), 'ltr');
+
+  // HTML tags, inline code, comments, math, URLs, tags stripped cleanly
+  assert.equal(detectLineDirection('<kbd>Ctrl+E</kbd> برای تغییر حالت'), 'rtl');
+  assert.equal(detectLineDirection('- `processFrontMatter` برای ویرایش'), 'rtl');
+  assert.equal(detectLineDirection('%% English comment ignored %% متن'), 'rtl');
+  assert.equal(detectLineDirection('$alpha + beta$ مقدار'), 'rtl');
+  assert.equal(detectLineDirection('لینک https://example.com/very/long/english/path #important'), 'rtl');
+  assert.equal(detectLineDirection('`only_code` #tag https://example.com'), null);
+  assert.equal(detectLineDirection('   '), null);
+
+  // Mixed title majority + tie-breaker
+  assert.equal(detectLineDirection('تحلیل الگوریتم QuickSort'), 'rtl');
+  assert.equal(detectLineDirection('الگوریتم QuickSort Implementation Guide'), 'ltr');
+
+  // Explicit RLM / LRM overrides take priority after stacked prefixes
+  assert.equal(detectLineDirection('\u200FHello English world'), 'rtl');
+  assert.equal(detectLineDirection('> - [ ] \u200FHello English world'), 'rtl');
+  assert.equal(detectLineDirection('- \u200Eسلام دنیای فارسی'), 'ltr');
+  assert.equal(detectLineDirection('## \u200Eعنوان فارسی'), 'ltr');
+});
+
+test('computeLineDirections skips frontmatter, nested/blockquote code fences, single/multi-line math, tables, callout headers, and HRs safely', () => {
+  const env = createObsidianMock({ isDesktopApp: false });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const { computeLineDirections } = CapturePlugin;
+
+  // 1) Valid YAML frontmatter + nested 4-backtick fence + blockquote fence + single/multi math + table + callout + HR
+  const docLines = [
+    '---',
+    'type: knowledge',
+    'title: فارسی',
+    '---',
+    'متن فارسی اول',
+    '````markdown',
+    '```js',
+    'const سلام = "world";',
+    '```',
+    '````',
+    'پس از بلاک کد چهاربکتیکی',
+    '> ```python',
+    '> x = "متن"',
+    '> ```',
+    '> ادامه نقل‌قول فارسی',
+    "$$f'(a)=0$$",
+    'بلافاصله بعد از ریاضی تک‌خطی',
+    '$$',
+    '\\text{فارسی} + x^2',
+    '$$',
+    'پس از ریاضی چندخطی',
+    '| ستون یک | Column Two |',
+    '> | جدول | Table |',
+    '> [!note] عنوان یادداشت',
+    '> بدنه فارسی کال‌اوت',
+    '---',
+    '***',
+    '___',
+    'Final English line',
+  ];
+
+  assert.deepEqual(computeLineDirections(docLines), [
+    null, // ---
+    null, // type: knowledge
+    null, // title: فارسی
+    null, // ---
+    'rtl', // متن فارسی اول
+    null, // ````markdown
+    null, // ```js
+    null, // const سلام = "world";
+    null, // ```
+    null, // ````
+    'rtl', // پس از بلاک کد چهاربکتیکی
+    null, // > ```python
+    null, // > x = "متن"
+    null, // > ```
+    'rtl', // > ادامه نقل‌قول فارسی
+    null, // $$f'(a)=0$$
+    'rtl', // بلافاصله بعد از ریاضی تک‌خطی
+    null, // $$
+    null, // \text{فارسی} + x^2
+    null, // $$
+    'rtl', // پس از ریاضی چندخطی
+    null, // | ستون یک | Column Two |
+    null, // > | جدول | Table |
+    null, // > [!note] عنوان یادداشت
+    'rtl', // > بدنه فارسی کال‌اوت
+    null, // ---
+    null, // ***
+    null, // ___
+    'ltr', // Final English line
+  ]);
+
+  // 2) Unclosed --- on line 1 must NOT trap the rest of the document as frontmatter
+  const unclosedFm = [
+    '---',
+    'این خط باید فارسی تشخیص داده شود',
+    'English paragraph',
+  ];
+  assert.deepEqual(computeLineDirections(unclosedFm), [null, 'rtl', 'ltr']);
+
+  // 3) YAML frontmatter closed with ... and tilde fence isolation
+  const tildeAndDots = [
+    '---',
+    'type: note',
+    '...',
+    '~~~~',
+    'متن داخل تیله',
+    '~~~~',
+    'خارج از تیله',
+  ];
+  assert.deepEqual(computeLineDirections(tildeAndDots), [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    'rtl',
+  ]);
+});
+
+test('Live Preview ViewPlugin decorates visible lines once without duplicate ranges or selection-only rebuilds, and Reading View post-processor isolates prose vs links/skips', () => {
+  class MockClassList {
+    constructor(initial = []) {
+      this._set = new Set(initial);
+    }
+    add(c) {
+      this._set.add(c);
+    }
+    remove(c) {
+      this._set.delete(c);
+    }
+    contains(c) {
+      return this._set.has(c);
+    }
+  }
+
+  function makeEl(tagName, { classes = [], attrs = {}, children = [], text = null } = {}) {
+    const el = {
+      nodeType: 1,
+      tagName: tagName.toUpperCase(),
+      classList: new MockClassList(classes),
+      attrs: { ...attrs },
+      childNodes: [],
+      parentElement: null,
+      parentNode: null,
+      getAttribute(k) {
+        return Object.hasOwn(this.attrs, k) ? this.attrs[k] : null;
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = String(v);
+      },
+      matches(selector) {
+        return selector.split(',').some(part => {
+          const s = part.trim();
+          if (s.startsWith('.')) return this.classList.contains(s.slice(1));
+          return this.tagName.toLowerCase() === s.toLowerCase();
+        });
+      },
+      closest(selector) {
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (cur.matches(selector)) return cur;
+        }
+        return null;
+      },
+      querySelectorAll(selector) {
+        const out = [];
+        const walk = node => {
+          for (const child of node.childNodes) {
+            if (child.nodeType === 1) {
+              if (child.matches(selector)) out.push(child);
+              walk(child);
+            }
+          }
+        };
+        walk(this);
+        return out;
+      },
+      get textContent() {
+        return this.childNodes.map(c => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join('');
+      },
+    };
+    const items = text !== null ? [{ nodeType: 3, nodeValue: text }] : children;
+    for (const child of items) {
+      child.parentElement = el;
+      child.parentNode = el;
+      el.childNodes.push(child);
+    }
+    return el;
+  }
+
+  function makeText(value) {
+    return { nodeType: 3, nodeValue: value, parentElement: null, parentNode: null };
+  }
+
+  // Mock CM6 ViewPlugin, Decoration, RangeSetBuilder
+  function createMockDoc(lines) {
+    const starts = [];
+    let pos = 0;
+    for (const line of lines) {
+      starts.push({ from: pos, to: pos + line.length, text: line });
+      pos += line.length + 1;
+    }
+    return {
+      lines: lines.length,
+      length: Math.max(0, pos - 1),
+      line(n) {
+        return { number: n, ...starts[n - 1] };
+      },
+      lineAt(p) {
+        for (let i = 0; i < starts.length; i++) {
+          if (p <= starts[i].to || i === starts.length - 1) {
+            return { number: i + 1, ...starts[i] };
+          }
+        }
+        return { number: 1, from: 0, to: 0, text: '' };
+      },
+    };
+  }
+
+  class MockRangeSetBuilder {
+    constructor() {
+      this.items = [];
+    }
+    add(from, to, val) {
+      if (this.items.length > 0 && from <= this.items[this.items.length - 1].from) {
+        throw new Error(`Duplicate or out-of-order range at ${from}`);
+      }
+      this.items.push({ from, to, val });
+    }
+    finish() {
+      return this.items;
+    }
+  }
+  const cmViewMock = {
+    Decoration: {
+      none: [],
+      line: spec => spec,
+    },
+    ViewPlugin: {
+      fromClass(PluginClass, opts) {
+        return { PluginClass, opts };
+      },
+    },
+  };
+  const cmStateMock = {
+    RangeSetBuilder: MockRangeSetBuilder,
+  };
+
+  const env = createObsidianMock({ isDesktopApp: false });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, {
+    obsidian: env.obsidian,
+  });
+  const plugin = new CapturePlugin(env.app, {});
+  const originalLoad = Module._load;
+  Module._load = function patchedCmLoad(request, parent, isMain) {
+    if (request === '@codemirror/view') return cmViewMock;
+    if (request === '@codemirror/state') return cmStateMock;
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    plugin.onload();
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  assert.equal(plugin._editorExtensions.length, 1);
+  assert.equal(plugin._postProcessors.length, 1);
+
+  // Test CM6 ViewPlugin with overlapping visibleRanges on line 4
+  const docLines = ['---', 'type: knowledge', '---', 'متن فارسی', 'English line'];
+  const doc = createMockDoc(docLines);
+  // Range 1 ends inside line 4 ("متن فارسی"), Range 2 starts inside line 4 too
+  const line4 = doc.line(4);
+  const line5 = doc.line(5);
+  const view = {
+    state: { doc },
+    visibleRanges: [
+      { from: 0, to: line4.from + 2 },
+      { from: line4.from + 4, to: line5.to },
+    ],
+  };
+  const { PluginClass } = plugin._editorExtensions[0];
+  const instance = new PluginClass(view);
+  assert.deepEqual(
+    instance.decorations.map(d => ({ from: d.from, attr: d.val.attributes })),
+    [
+      { from: line4.from, attr: { dir: 'rtl', class: 'ivium-bidi-rtl' } },
+      { from: line5.from, attr: { dir: 'ltr', class: 'ivium-bidi-ltr' } },
+    ],
+  );
+
+  // Selection-only update must NOT rebuild decorations
+  const prevDecos = instance.decorations;
+  view.visibleRanges = [{ from: 0, to: 0 }];
+  instance.update({ docChanged: false, viewportChanged: false, view });
+  assert.equal(instance.decorations, prevDecos);
+
+  // Viewport change DOES rebuild decorations
+  view.visibleRanges = [{ from: line5.from, to: line5.to }];
+  instance.update({ docChanged: false, viewportChanged: true, view });
+  assert.deepEqual(
+    instance.decorations.map(d => ({ from: d.from, attr: d.val.attributes })),
+    [{ from: line5.from, attr: { dir: 'ltr', class: 'ivium-bidi-ltr' } }],
+  );
+
+  // Test Reading View post-processor
+  const postProcessor = plugin._postProcessors[0];
+  const pUnaliased = makeEl('p', {
+    children: [
+      makeEl('a', {
+        classes: ['internal-link'],
+        attrs: { 'data-href': '30 Areas/University/Courses/T4 - Computer Architecture' },
+        text: 'T4 - Computer Architecture',
+      }),
+      makeText(' جلسه اول'),
+    ],
+  });
+  const pAliased = makeEl('p', {
+    children: [
+      makeEl('a', {
+        classes: ['internal-link'],
+        attrs: { 'data-href': 'T4 - Computer Architecture' },
+        text: 'معماری کامپیوتر',
+      }),
+    ],
+  });
+  const pStandaloneEnLink = makeEl('p', {
+    children: [
+      makeEl('a', {
+        classes: ['internal-link'],
+        attrs: { 'data-href': 'T4 - Computer Architecture' },
+        text: 'T4 - Computer Architecture',
+      }),
+    ],
+  });
+  const pWithCodeMathExtTag = makeEl('p', {
+    children: [
+      makeEl('code', { text: 'processFrontMatter' }),
+      makeText(' '),
+      makeEl('span', { classes: ['math'], text: 'alpha + beta + gamma' }),
+      makeText(' '),
+      makeEl('a', { classes: ['external-link'], text: 'https://example.com/english/path' }),
+      makeText(' '),
+      makeEl('a', { classes: ['tag'], text: '#important_english_tag' }),
+      makeText(' متن'),
+    ],
+  });
+  const liNested = makeEl('li', {
+    children: [
+      makeText('مورد فارسی'),
+      makeEl('ul', {
+        children: [makeEl('li', { text: 'English nested item' })],
+      }),
+    ],
+  });
+  const pInTable = makeEl('table', {
+    children: [makeEl('tr', { children: [makeEl('td', { children: [makeEl('p', { text: 'فارسی در جدول' })] })] })],
+  });
+  const pInCalloutTitle = makeEl('div', {
+    classes: ['callout-title'],
+    children: [makeEl('p', { text: 'عنوان کال‌اوت' })],
+  });
+  const root = makeEl('div', {
+    children: [
+      pUnaliased,
+      pAliased,
+      pStandaloneEnLink,
+      pWithCodeMathExtTag,
+      makeEl('ul', { children: [liNested] }),
+      pInTable,
+      pInCalloutTitle,
+    ],
+  });
+
+  postProcessor(root);
+
+  assert.equal(pUnaliased.attrs.dir, 'rtl');
+  assert.equal(pUnaliased.classList.contains('ivium-bidi-rtl'), true);
+  assert.equal(pAliased.attrs.dir, 'rtl');
+  assert.equal(pStandaloneEnLink.attrs.dir, 'ltr');
+  assert.equal(pStandaloneEnLink.classList.contains('ivium-bidi-ltr'), true);
+  assert.equal(pWithCodeMathExtTag.attrs.dir, 'rtl');
+  assert.equal(pWithCodeMathExtTag.classList.contains('ivium-bidi-rtl'), true);
+  assert.equal(liNested.attrs.dir, 'rtl');
+  const innerLi = liNested.childNodes[1].childNodes[0];
+  assert.equal(innerLi.attrs.dir, 'ltr');
+
+  // Re-running on an element whose direction flipped swaps classes cleanly
+  pUnaliased.childNodes = [makeText('Now English only')];
+  postProcessor(pUnaliased);
+  assert.equal(pUnaliased.attrs.dir, 'ltr');
+  assert.equal(pUnaliased.classList.contains('ivium-bidi-ltr'), true);
+  assert.equal(pUnaliased.classList.contains('ivium-bidi-rtl'), false);
+
+  const skippedTableP = pInTable.childNodes[0].childNodes[0].childNodes[0];
+  assert.equal(skippedTableP.attrs.dir, undefined);
+  assert.equal(skippedTableP.classList.contains('ivium-bidi-rtl'), false);
+
+  const skippedCalloutP = pInCalloutTitle.childNodes[0];
+  assert.equal(skippedCalloutP.attrs.dir, undefined);
+  assert.equal(skippedCalloutP.classList.contains('ivium-bidi-rtl'), false);
+});
+
+test('Expand Note blocks 00 Home.md and anything under 99 System/ with a Notice and zero edits', async () => {
+  const notices = [];
+  const homeText = fs.readFileSync(path.join(REPO_ROOT, 'obsivium', '00 Home.md'), 'utf8');
+  const uniDashboardText = fs.readFileSync(
+    path.join(REPO_ROOT, 'obsivium', '99 System', 'Dashboards', 'University.md'),
+    'utf8',
+  );
+  const syncDocText = fs.readFileSync(
+    path.join(REPO_ROOT, 'obsivium', '99 System', 'Reference', 'Sync and Recovery.md'),
+    'utf8',
+  );
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '00 Home.md': homeText,
+    '99 System/Dashboards/University.md': uniDashboardText,
+    '99 System/Reference/Sync and Recovery.md': syncDocText,
+  };
+  const env = createObsidianMock({ isDesktopApp: true, notices, initialFiles });
+  let processCalls = 0;
+  const origProcess = env.app.vault.process;
+  env.app.vault.process = async (...args) => {
+    processCalls++;
+    return origProcess(...args);
+  };
+
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  env.state.pickedValue = 'knowledge';
+  const protectedPaths = [
+    '00 Home.md',
+    '99 System/Dashboards/University.md',
+    '99 System/Templates/01 Knowledge.md',
+    '99 System/Reference/Sync and Recovery.md',
+  ];
+
+  for (const targetPath of protectedPaths) {
+    const file = env.app.vault.getAbstractFileByPath(targetPath);
+    const before = env.state.contents.get(targetPath);
+    const prevNoticeCount = notices.length;
+
+    const result = await plugin.expand(file);
+    assert.equal(result, null, `Expected null when blocking ${targetPath}`);
+    assert.equal(notices.length, prevNoticeCount + 1, `Expected Notice for ${targetPath}`);
+    assert.equal(file.path, targetPath);
+    assert.equal(env.state.contents.get(targetPath), before);
+  }
+
+  assert.equal(env.state.pickerPrompts.length, 0);
+  assert.equal(env.state.processFrontMatterCalls.length, 0);
+  assert.equal(env.state.renameCalls.length, 0);
+  assert.equal(processCalls, 0);
+  assert.equal(plugin.expandingFiles.size, 0);
+});
+
+test('Expand Note validates pre-existing status against target enum, resets invalid values, and strips status from non-status types', async () => {
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '00 Inbox/Clipped Project.md': '---\ntype: source\nstatus: to-read\ndate: 2026-12-10\n---\nBody\n',
+    '00 Inbox/Bad Exercise.md': '---\ntype: project\nstatus: done\n---\nBody\n',
+    '00 Inbox/Bad Source.md': '---\ntype: exercise\nstatus: solved\n---\nBody\n',
+    '00 Inbox/Bad Area.md': '---\ntype: source\nstatus: bogus\n---\nBody\n',
+    '00 Inbox/Bad Term.md': '---\nstatus: 123\n---\nBody\n',
+    '00 Inbox/Bad Course.md': '---\nstatus: completed\n---\nBody\n',
+    '20 Projects/Done Project.md': '---\ntype: project\nstatus: done\n---\nBody\n',
+    '20 Projects/Archived Project.md': '---\ntype: project\nstatus: archived\n---\nBody\n',
+    '30 Areas/Archived Area.md': '---\ntype: area\nstatus: archived\n---\nBody\n',
+    '40 Knowledge/EX - Review.md': '---\ntype: exercise\nstatus: review\n---\nBody\n',
+    '40 Knowledge/EX - Solved.md': '---\ntype: exercise\nstatus: solved\n---\nBody\n',
+    '50 Library/Reading Book.md': '---\ntype: source\nstatus: reading\n---\nBody\n',
+    '50 Library/Read Book.md': '---\ntype: source\nstatus: read\n---\nBody\n',
+    '50 Library/Archived Book.md': '---\ntype: source\nstatus: archived\n---\nBody\n',
+    '30 Areas/University/Terms/Done Term.md': '---\ntype: term\nstatus: done\n---\nBody\n',
+    '30 Areas/University/Courses/Archived Course.md': '---\ntype: course\nstatus: archived\n---\nBody\n',
+    '00 Inbox/Clipped Knowledge.md': '---\ntype: source\nstatus: to-read\n---\nBody\n',
+    '00 Inbox/Clipped Topic.md': '---\ntype: project\nstatus: active\n---\nBody\n',
+    '00 Inbox/Clipped Session.md': '---\ntype: course\nstatus: active\n---\nBody\n',
+  };
+
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  const readFm = p => mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(p)).frontmatter);
+
+  const resetCases = [
+    ['00 Inbox/Clipped Project.md', 'project', '20 Projects/Clipped Project.md', 'active'],
+    ['00 Inbox/Bad Exercise.md', 'exercise', '40 Knowledge/EX - Bad Exercise.md', 'todo'],
+    ['00 Inbox/Bad Source.md', 'source', '50 Library/Bad Source.md', 'to-read'],
+    ['00 Inbox/Bad Area.md', 'area', '30 Areas/Bad Area.md', 'active'],
+    ['00 Inbox/Bad Term.md', 'term', '30 Areas/University/Terms/Bad Term.md', 'active'],
+    ['00 Inbox/Bad Course.md', 'course', '30 Areas/University/Courses/Bad Course.md', 'active'],
+  ];
+  for (const [srcPath, targetKind, destPath, expectedStatus] of resetCases) {
+    env.state.pickedValue = targetKind;
+    const file = env.app.vault.getAbstractFileByPath(srcPath);
+    await plugin.expand(file);
+    assert.equal(file.path, destPath);
+    assert.equal(readFm(destPath).status, expectedStatus, `Expected reset status for ${destPath}`);
+  }
+
+  const preserveCases = [
+    ['20 Projects/Done Project.md', 'done'],
+    ['20 Projects/Archived Project.md', 'archived'],
+    ['30 Areas/Archived Area.md', 'archived'],
+    ['40 Knowledge/EX - Review.md', 'review'],
+    ['40 Knowledge/EX - Solved.md', 'solved'],
+    ['50 Library/Reading Book.md', 'reading'],
+    ['50 Library/Read Book.md', 'read'],
+    ['50 Library/Archived Book.md', 'archived'],
+    ['30 Areas/University/Terms/Done Term.md', 'done'],
+    ['30 Areas/University/Courses/Archived Course.md', 'archived'],
+  ];
+  for (const [notePath, expectedStatus] of preserveCases) {
+    env.state.pickedValue = null;
+    const file = env.app.vault.getAbstractFileByPath(notePath);
+    await plugin.expand(file);
+    assert.equal(readFm(notePath).status, expectedStatus, `Expected preserved status for ${notePath}`);
+  }
+
+  const stripCases = [
+    ['00 Inbox/Clipped Knowledge.md', 'knowledge', '40 Knowledge/Clipped Knowledge.md'],
+    ['00 Inbox/Clipped Topic.md', 'topic', '40 Knowledge/Clipped Topic.md'],
+    ['00 Inbox/Clipped Session.md', 'session', '30 Areas/University/Sessions/Clipped Session.md'],
+  ];
+  for (const [srcPath, targetKind, destPath] of stripCases) {
+    env.state.pickedValue = targetKind;
+    const file = env.app.vault.getAbstractFileByPath(srcPath);
+    await plugin.expand(file);
+    assert.equal(file.path, destPath);
+    assert.equal(Object.hasOwn(readFm(destPath), 'status'), false, `Expected status stripped for ${destPath}`);
+  }
+});
+
+test('Desktop Extract PDF Text command and file-menu entry are gated on scripts/pdf_to_md.py in vault parent', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'obsivium-pdf-gate-'));
+  const vaultDir = path.join(tmpRoot, 'obsivium');
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  try {
+    // 1) Standalone desktop vault without scripts/pdf_to_md.py in parent
+    const notices = [];
+    const envMissing = createObsidianMock({ isDesktopApp: true, vaultBasePath: vaultDir, notices });
+    const { Exported: Plugin1 } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: envMissing.obsidian });
+    const pluginMissing = new Plugin1(envMissing.app, {});
+    pluginMissing.onload();
+    assert.equal(pluginMissing._commands.some(c => c.id === 'extract-pdf-md'), false);
+    assert.equal(envMissing.workspaceHandlers.has('file-menu'), false);
+
+    // 2) Missing/empty vault base path on desktop fails safe without throwing
+    const envEmptyPath = createObsidianMock({ isDesktopApp: true, vaultBasePath: '' });
+    const { Exported: Plugin2 } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: envEmptyPath.obsidian });
+    const pluginEmptyPath = new Plugin2(envEmptyPath.app, {});
+    pluginEmptyPath.onload();
+    assert.equal(pluginEmptyPath._commands.some(c => c.id === 'extract-pdf-md'), false);
+    assert.equal(envEmptyPath.workspaceHandlers.has('file-menu'), false);
+
+    // 3) Desktop vault with scripts/pdf_to_md.py present in vault parent exposes both command and file-menu item
+    fs.mkdirSync(path.join(tmpRoot, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(tmpRoot, 'scripts', 'pdf_to_md.py'), '#!/usr/bin/env python3\n', 'utf8');
+
+    const envPresent = createObsidianMock({ isDesktopApp: true, vaultBasePath: vaultDir });
+    const { Exported: Plugin3 } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: envPresent.obsidian });
+    const pluginPresent = new Plugin3(envPresent.app, {});
+    pluginPresent.onload();
+    assert.equal(pluginPresent._commands.some(c => c.id === 'extract-pdf-md'), true);
+    assert.equal(envPresent.workspaceHandlers.has('file-menu'), true);
+
+    const addedItems = [];
+    const menu = {
+      addItem(fn) {
+        const item = {
+          title: '',
+          icon: '',
+          setTitle(t) { this.title = t; return this; },
+          setIcon(i) { this.icon = i; return this; },
+          onClick(cb) { this.cb = cb; return this; },
+        };
+        fn(item);
+        addedItems.push(item);
+      },
+    };
+    const [fileMenuHandler] = envPresent.workspaceHandlers.get('file-menu');
+    fileMenuHandler(menu, new envPresent.TFile('40 Knowledge/Note.md'));
+    assert.equal(addedItems.length, 0);
+    fileMenuHandler(menu, new envPresent.TFile('90 Attachments/PDFs/Book.pdf'));
+    assert.equal(addedItems.length, 1);
+    assert.equal(addedItems[0].title, 'Extract PDF Text');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

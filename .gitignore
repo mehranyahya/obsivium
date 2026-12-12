@@ -1,0 +1,37 @@
+__pycache__/
+scripts/__pycache__/
+*.py[cod]
+.env
+.env.*
+.DS_Store
+/dist/
+/.ivium-release-*/
+Thumbs.db
+/IVIUM-Upgrade-Backups/
+/obsivium/.obsidian/plugins/*/data.json
+/obsivium/.obsidian/plugins/*/cache/
+/obsivium/.trash/
+.stversions/
+obsivium/.stfolder*
+*.sync-conflict-*
+*.tmp
+/obsivium/00 Inbox/*
+!/obsivium/00 Inbox/.gitkeep
+/obsivium/10 Daily/*
+!/obsivium/10 Daily/.gitkeep
+!/obsivium/90 Attachments/
+!/obsivium/90 Attachments/.gitkeep
+!/obsivium/90 Attachments/PDFs/
+/obsivium/90 Attachments/PDFs/*
+!/obsivium/90 Attachments/PDFs/.gitkeep
+/node_modules/
+*.bundle
+/obsivium/.obsidian/workspace.json
+/obsivium/.obsidian/workspace-mobile.json
+/obsivium/.obsidian/workspace*.json
+/obsivium/.smart-env/
+/obsivium/.smart-connections/
+/obsivium/.obsidian/plugins/text-extractor/cache/
+/obsivium/.obsidian/plugins/omnisearch/
+/obsivium/.obsidian/plugins/text-extractor/
+/obsivium/.obsidian/plugins/smart-connections/

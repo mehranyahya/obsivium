@@ -1,0 +1,12 @@
+{
+  "theme": "obsidian",
+  "cssTheme": "",
+  "accentColor": "#9ab6cf",
+  "baseFontSize": 16,
+  "enabledCssSnippets": [
+    "ivium-font",
+    "ivium-calm",
+    "ivium-rtl"
+  ],
+  "showRibbon": true
+}

@@ -1,0 +1,9 @@
+{
+  "id": "obsivium",
+  "name": "OBSIVIUM Quick Capture",
+  "version": "1.2.0",
+  "minAppVersion": "1.10.3",
+  "description": "Offline quick capture, contextual note creation, RTL helpers, and PDF extraction.",
+  "author": "OBSIVIUM",
+  "isDesktopOnly": false
+}

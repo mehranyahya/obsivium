@@ -1,0 +1,34 @@
+{
+  "items": [
+    {
+      "type": "file",
+      "ctime": 1791235582000,
+      "path": "00 Home.md",
+      "title": "Home"
+    },
+    {
+      "type": "file",
+      "ctime": 1791235582001,
+      "path": "99 System/Dashboards/University.md",
+      "title": "University"
+    },
+    {
+      "type": "file",
+      "ctime": 1791235582002,
+      "path": "99 System/Dashboards/Projects.md",
+      "title": "Projects"
+    },
+    {
+      "type": "file",
+      "ctime": 1791235582003,
+      "path": "99 System/Dashboards/Knowledge.md",
+      "title": "Knowledge"
+    },
+    {
+      "type": "file",
+      "ctime": 1791235582004,
+      "path": "99 System/Dashboards/Library.md",
+      "title": "Library"
+    }
+  ]
+}

@@ -1,0 +1,200 @@
+/* IVIUM 4.4.3 Atelier — blue-gray; native, local, optional and reversible.
+   Palette values live below. Notes remain plain Markdown when this is disabled. */
+.theme-dark {
+  --ivium-accent: #9ab6cf;
+  --ivium-accent-hover: #aec6dc;
+  --color-accent: var(--ivium-accent);
+  --color-accent-1: var(--ivium-accent-hover);
+  --color-accent-2: var(--ivium-accent-hover);
+  --background-primary: #111315;
+  --background-primary-alt: #191c20;
+  --background-secondary: #0e1012;
+  --background-secondary-alt: #191c20;
+  --background-modifier-hover: rgba(154, 182, 207, .075);
+  --background-modifier-border: #30343a;
+  --background-modifier-border-hover: #4f606e;
+  --background-modifier-border-focus: var(--ivium-accent);
+  --background-modifier-form-field: #191c20;
+  --background-modifier-box-shadow: rgba(0, 0, 0, .18);
+  --text-normal: #ece9e3;
+  --text-muted: #a9aaad;
+  --text-faint: #858b94;
+  --text-on-accent: #111315;
+  --text-on-accent-inverted: #111315;
+  --text-accent: var(--ivium-accent);
+  --text-accent-hover: var(--ivium-accent-hover);
+  --interactive-normal: #20242a;
+  --interactive-hover: #2b3036;
+  --interactive-accent: var(--ivium-accent);
+  --interactive-accent-hover: var(--ivium-accent-hover);
+  --link-color: var(--ivium-accent);
+  --link-color-hover: var(--ivium-accent-hover);
+  --link-unresolved-color: #a9aaad;
+  --text-selection: rgba(154, 182, 207, .22);
+  --code-background: #191c20;
+  --blockquote-border-color: #60788b;
+  --ivium-surface: #191c20;
+  --ivium-surface-hover: #20242a;
+  --ivium-heading: #f4f0e8;
+  --ivium-line: #30343a;
+}
+.theme-light {
+  --ivium-accent: #315f86;
+  --ivium-accent-hover: #284e70;
+  --color-accent: var(--ivium-accent);
+  --color-accent-1: var(--ivium-accent-hover);
+  --color-accent-2: var(--ivium-accent-hover);
+  --background-primary: #f6f3ed;
+  --background-primary-alt: #fffdf8;
+  --background-secondary: #eeebe4;
+  --background-secondary-alt: #fffdf8;
+  --background-modifier-hover: rgba(49, 95, 134, .06);
+  --background-modifier-border: #d7d2c8;
+  --background-modifier-border-hover: #889cac;
+  --background-modifier-border-focus: var(--ivium-accent);
+  --background-modifier-form-field: #fffdf8;
+  --text-normal: #272a2e;
+  --text-muted: #65615a;
+  --text-faint: #706b63;
+  --text-on-accent: #fffdf8;
+  --text-on-accent-inverted: #fffdf8;
+  --text-accent: var(--ivium-accent);
+  --text-accent-hover: var(--ivium-accent-hover);
+  --interactive-normal: #e9e5dc;
+  --interactive-hover: #e0d9cc;
+  --interactive-accent: var(--ivium-accent);
+  --interactive-accent-hover: var(--ivium-accent-hover);
+  --link-color: var(--ivium-accent);
+  --link-color-hover: var(--ivium-accent-hover);
+  --link-unresolved-color: #65615a;
+  --text-selection: rgba(49, 95, 134, .15);
+  --code-background: #eeebe4;
+  --blockquote-border-color: #8fa7bb;
+  --ivium-surface: #fffdf8;
+  --ivium-surface-hover: #f0ece3;
+  --ivium-heading: #22262b;
+  --ivium-line: #d7d2c8;
+}
+body {
+  --file-line-width: 860px;
+  --line-height-normal: 1.9;
+  --line-height-tight: 1.5;
+  --p-spacing: 1.05rem;
+  --heading-spacing: 1.8em;
+  --h1-color: var(--ivium-heading);
+  --h1-size: 1.95em;
+  --h1-weight: 650;
+  --h2-color: var(--ivium-heading);
+  --h2-size: 1.32em;
+  --h2-weight: 600;
+  --h3-color: var(--text-normal);
+  --h3-size: 1.12em;
+  --h3-weight: 600;
+  --h4-color: var(--text-normal);
+  --h5-color: var(--text-normal);
+  --h6-color: var(--text-muted);
+  --bold-modifier: 150;
+  --bold-color: var(--text-normal);
+  --italic-color: var(--text-muted);
+  --link-decoration: underline;
+  --link-decoration-hover: underline;
+  --link-external-decoration: underline;
+  --link-external-decoration-hover: underline;
+  --radius-s: 7px;
+  --radius-m: 11px;
+  --radius-l: 16px;
+  --nav-item-color: var(--text-muted);
+  --nav-item-color-hover: var(--text-normal);
+  --nav-item-color-active: var(--text-normal);
+  --nav-item-background-hover: var(--background-modifier-hover);
+  --nav-item-background-active: var(--ivium-surface);
+  --nav-item-weight-active: 600;
+  --nav-item-padding: 5px 9px;
+  --nav-item-parent-padding: 5px 9px;
+  --table-header-background: var(--ivium-surface);
+  --table-header-color: var(--text-muted);
+  --table-header-weight: 500;
+  --table-border-color: var(--ivium-line);
+  --table-row-background-hover: var(--background-modifier-hover);
+  --hr-color: var(--ivium-line);
+  --bases-embed-border-color: var(--ivium-line);
+  --bases-embed-border-width: 1px;
+  --bases-embed-border-radius: 13px;
+  --bases-table-container-border-radius: 11px;
+  --bases-table-border-color: var(--ivium-line);
+  --bases-table-header-color: var(--text-muted);
+  --bases-table-header-background: var(--ivium-surface);
+  --bases-table-header-background-hover: var(--ivium-surface-hover);
+  --bases-table-header-weight: 500;
+  --bases-table-row-background-hover: var(--background-modifier-hover);
+  --bases-table-row-height: 42px;
+  --bases-table-text-size: var(--font-text-size);
+}
+.markdown-rendered h1 { line-height: 1.55; letter-spacing: 0; }
+.markdown-rendered h2 { margin-block-start: 1.75em; line-height: 1.65; }
+.markdown-rendered h3 { line-height: 1.65; }
+.markdown-rendered p { overflow-wrap: break-word; }
+.markdown-rendered a.internal-link,
+.markdown-rendered a.external-link {
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: .22em;
+}
+.nav-file-title.is-active {
+  border-inline-start: 2px solid var(--interactive-accent);
+}
+.markdown-rendered th, .markdown-rendered td { padding: .65em .85em; }
+.markdown-rendered .table-wrapper,
+.markdown-rendered .el-table { max-width: 100%; overflow-x: auto; }
+.markdown-rendered pre { max-width: 100%; overflow-x: auto; border: 1px solid var(--ivium-line); border-radius: 11px; }
+.markdown-rendered blockquote { border-inline-start-width: 2px; }
+.markdown-rendered .callout { border-radius: 11px; box-shadow: none; }
+.markdown-rendered a:focus-visible,
+.workspace button:focus-visible,
+.workspace input:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 3px; }
+/* Home dashboard; Base tables keep their native layout. */
+.ivium-home .markdown-preview-sizer { max-width: 940px; }
+.ivium-home h1 { font-size: 2.65em; font-weight: 600; color: var(--ivium-heading); margin-block-end: .25em; }
+.ivium-home h1::after { content: ""; display: block; width: 42px; height: 2px; background: var(--interactive-accent); margin-block-start: 18px; }
+.ivium-home .el-p p { color: var(--text-muted); }
+.ivium-home.markdown-preview-view .metadata-container { display: none; }
+.ivium-home .markdown-embed-title { display: none; }
+@media (max-width: 600px) {
+  body { --line-height-normal: 1.9; --file-line-width: 100%; }
+  .ivium-home h1 { font-size: 2.1em; }
+  .markdown-rendered th, .markdown-rendered td { padding: .5em .6em; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ivium-home a { transition: none !important; }
+}
+
+@media print {
+  body.theme-dark, body.theme-light {
+    --background-primary: #fff;
+    --background-primary-alt: #fff;
+    --background-secondary: #fff;
+    --background-secondary-alt: #fff;
+    --text-normal: #222;
+    --text-muted: #444;
+    --text-faint: #444;
+    --text-accent: #222;
+    --link-color: #222;
+    --ivium-heading: #222;
+    --ivium-surface: #fff;
+    --ivium-line: #bbb;
+    --interactive-accent: #333;
+    --text-on-accent: #fff;
+    --code-background: #f3f3f3;
+    --code-normal: #222;
+    --code-comment: #444;
+  }
+  .markdown-rendered { color: #222; background: #fff; }
+  .markdown-rendered pre, .markdown-rendered code { background: #f3f3f3 !important; color: #222 !important; }
+  .markdown-rendered pre code *, .markdown-rendered code .token { color: #222 !important; text-shadow: none !important; }
+  .markdown-rendered h1, .markdown-rendered h2, .markdown-rendered h3,
+  .markdown-rendered h4, .markdown-rendered h5, .markdown-rendered h6,
+  .markdown-rendered a, .markdown-rendered strong, .markdown-rendered b,
+  .markdown-rendered em { color: #222; }
+  .ivium-home .el-p p { color: #222; }
+  .ivium-home h1::after { background: #555; }
+}

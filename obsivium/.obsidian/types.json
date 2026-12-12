@@ -1,0 +1,22 @@
+{
+  "types": {
+    "type": "text",
+    "date": "date",
+    "date_shamsi": "text",
+    "aliases": "aliases",
+    "related": "multitext",
+    "status": "text",
+    "source_type": "text",
+    "url": "text",
+    "attachment": "text",
+    "term": "text",
+    "course": "text",
+    "session_no": "number",
+    "source_pdf": "text",
+    "total_pages": "number",
+    "extracted_pages": "number",
+    "model": "text",
+    "tags": "tags",
+    "cssclasses": "multitext"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "newFileLocation": "folder",
+  "newFileFolderPath": "00 Inbox",
+  "attachmentFolderPath": "90 Attachments",
+  "newLinkFormat": "shortest",
+  "useMarkdownLinks": true,
+  "alwaysUpdateLinks": true,
+  "rightToLeft": false,
+  "showUnsupportedFiles": true,
+  "showInlineTitle": false,
+  "readableLineLength": true,
+  "defaultViewMode": "source",
+  "livePreview": true,
+  "propertiesInDocument": "hidden",
+  "trashOption": "local",
+  "userIgnoreFilters": [
+    "99 System/Templates/",
+    "99 System/Views/"
+  ],
+  "mobileToolbarCommands": [
+    "omnisearch:show-modal",
+    "file-explorer:move-file",
+    "editor:attach-file",
+    "command-palette:open",
+    "editor:undo",
+    "editor:redo"
+  ],
+  "mobilePullAction": "obsivium:stream-capture"
+}

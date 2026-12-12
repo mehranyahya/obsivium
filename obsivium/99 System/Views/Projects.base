@@ -1,0 +1,61 @@
+filters:
+  and:
+  - file.ext == "md"
+  - '!file.inFolder("00 Inbox")'
+  - '!file.inFolder("99 System")'
+  - note.type != "pdf-extract"
+  - file.inFolder("20 Projects")
+  - note.type == "project"
+properties:
+  file.name:
+    displayName: Project
+  note.status:
+    displayName: Status
+  note.date:
+    displayName: Date
+  formula.related_links:
+    displayName: Related
+  file.mtime:
+    displayName: Modified
+formulas:
+  related_links: if(note.related, list(note.related).filter(value).map(if(value && value.isType("link") && value.asFile(), value.asFile().asLink(value.asFile().basename), value)), [])
+views:
+- type: table
+  name: Active
+  order:
+  - file.name
+  - note.status
+  - note.date
+  - formula.related_links
+  filters: note.status == "active"
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.name
+    direction: ASC
+- type: table
+  name: Done
+  order:
+  - file.name
+  - note.status
+  - note.date
+  - formula.related_links
+  filters: note.status == "done"
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.name
+    direction: ASC
+- type: table
+  name: Archived
+  order:
+  - file.name
+  - note.status
+  - note.date
+  - formula.related_links
+  filters: note.status == "archived"
+  sort:
+  - property: note.date
+    direction: DESC
+  - property: file.name
+    direction: ASC
