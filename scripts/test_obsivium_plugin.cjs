@@ -666,7 +666,7 @@ test('context-aware creation: Course from Term, Project from Area, Knowledge/Exe
   const plugin = new CapturePlugin(env.app, {});
   plugin.onload();
 
-  // 1) New Course from Term prefills "T4 - " and sets term: "[[T4]]"
+  // 1) New Course from Term prefills "T4 - " and sets term: "[[30 Areas/University/Terms/T4]]"
   env.state.promptedTitle = initial => {
     assert.equal(initial, 'T4 - ');
     return `${initial}Algorithms`;
@@ -674,14 +674,14 @@ test('context-aware creation: Course from Term, Project from Area, Knowledge/Exe
   const course = await plugin.request('course', '30 Areas/University/Terms/T4.md');
   assert.equal(course.path, '30 Areas/University/Courses/T4 - Algorithms.md');
   const courseFm = mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(course.path)).frontmatter);
-  assert.equal(courseFm.term, '[[T4]]');
+  assert.equal(courseFm.term, '[[30 Areas/University/Terms/T4]]');
 
-  // 2) New Project from Area sets related: ["[[Health]]"]
+  // 2) New Project from Area sets related: ["[[30 Areas/Health]]"]
   env.state.promptedTitle = 'Sleep Routine';
   const proj = await plugin.request('project', '30 Areas/Health.md');
   assert.equal(proj.path, '20 Projects/Sleep Routine.md');
   const projFm = mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(proj.path)).frontmatter);
-  assert.deepEqual(projFm.related, ['[[Health]]']);
+  assert.deepEqual(projFm.related, ['[[30 Areas/Health]]']);
 
   // 3) New Session from Course computes max + 1 = 5 using normalized wikilinks
   env.state.promptedTitle = initial => {
@@ -691,16 +691,16 @@ test('context-aware creation: Course from Term, Project from Area, Knowledge/Exe
   const session = await plugin.request('session', '30 Areas/University/Courses/T4 - AI.md');
   assert.equal(session.path, '30 Areas/University/Sessions/T4 - AI - Session 05.md');
   const sessionFm = mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(session.path)).frontmatter);
-  assert.equal(sessionFm.course, '[[T4 - AI]]');
+  assert.equal(sessionFm.course, '[[30 Areas/University/Courses/T4 - AI]]');
   assert.equal(sessionFm.session_no, 5);
 
-  // 4) New Exercise from Course adds [[T4 - AI]] to related and sets status: todo
+  // 4) New Exercise from Course adds [[30 Areas/University/Courses/T4 - AI]] to related and sets status: todo
   env.state.promptedTitle = 'A-Star Search';
   const ex = await plugin.request('exercise', '30 Areas/University/Courses/T4 - AI.md');
   assert.equal(ex.path, '40 Knowledge/EX - A-Star Search.md');
   const exFm = mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(ex.path)).frontmatter);
   assert.equal(exFm.status, 'todo');
-  assert.deepEqual(exFm.related, ['[[T4 - AI]]']);
+  assert.deepEqual(exFm.related, ['[[30 Areas/University/Courses/T4 - AI]]']);
 });
 
 test('Expand Note merges Web Clipper and frontmatter-less Inbox notes cleanly without duplicate --- or embeds', async () => {
@@ -1725,7 +1725,10 @@ test('Expand Note validates pre-existing status against target enum, resets inva
     ['00 Inbox/Clipped Session.md', 'session', '30 Areas/University/Sessions/Clipped Session.md'],
   ];
   for (const [srcPath, targetKind, destPath] of stripCases) {
-    env.state.pickedValue = targetKind;
+    env.state.pickedValue = (_items, placeholder) =>
+      placeholder && placeholder.toLowerCase().includes('course')
+        ? _items.find(i => i.label === 'Archived Course')?.value
+        : targetKind;
     const file = env.app.vault.getAbstractFileByPath(srcPath);
     await plugin.expand(file);
     assert.equal(file.path, destPath);
@@ -1790,4 +1793,896 @@ test('Desktop Extract PDF Text command and file-menu entry are gated on scripts/
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('Unambiguous full-path auto-links, duplicate basename preservation, and unique-only legacy short link resolution', async () => {
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '20 Projects/Research.md': '---\ntype: project\nstatus: active\n---\n# Research\n',
+    '40 Knowledge/Research.md': '---\ntype: topic\n---\n# Research\n',
+    '40 Knowledge/UniqueTopic.md': '---\ntype: topic\n---\n# UniqueTopic\n',
+    '40 Knowledge/Target.md': '---\ntype: knowledge\n---\n# Target\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  // Ambiguous short link [[Research]] must NOT resolve when two files share basename
+  assert.equal(plugin.resolveLinkFile('[[Research]]', '40 Knowledge/Target.md'), null);
+  assert.equal(
+    plugin.resolveLinkFile('[[20 Projects/Research]]', '40 Knowledge/Target.md')?.path,
+    '20 Projects/Research.md',
+  );
+  assert.equal(
+    plugin.resolveLinkFile('[[40 Knowledge/Research]]', '40 Knowledge/Target.md')?.path,
+    '40 Knowledge/Research.md',
+  );
+  // Unique short link [[UniqueTopic]] resolves cleanly
+  assert.equal(
+    plugin.resolveLinkFile('[[UniqueTopic]]', '40 Knowledge/Target.md')?.path,
+    '40 Knowledge/UniqueTopic.md',
+  );
+
+  const resolveFn = (entry, from) => plugin.resolveLinkFile(entry, from);
+  // Both duplicate-basename paths must be kept in related
+  const dedupedDup = CapturePlugin.appendRelatedUnique(
+    ['[[20 Projects/Research]]'],
+    ['[[40 Knowledge/Research]]', '[[20 Projects/Research|Proj]]'],
+    resolveFn,
+    '40 Knowledge/Target.md',
+  );
+  assert.deepEqual(dedupedDup, ['[[20 Projects/Research]]', '[[40 Knowledge/Research]]']);
+
+  // Unique legacy short link deduplicates against full path
+  const dedupedShort = CapturePlugin.appendRelatedUnique(
+    ['[[UniqueTopic]]'],
+    ['[[40 Knowledge/UniqueTopic]]'],
+    resolveFn,
+    '40 Knowledge/Target.md',
+  );
+  assert.deepEqual(dedupedShort, ['[[UniqueTopic]]']);
+
+  // Ambiguous legacy short link does not block adding explicit full path
+  const keepBoth = CapturePlugin.appendRelatedUnique(
+    ['[[Research]]'],
+    ['[[20 Projects/Research]]'],
+    resolveFn,
+    '40 Knowledge/Target.md',
+  );
+  assert.deepEqual(keepBoth, ['[[Research]]', '[[20 Projects/Research]]']);
+});
+
+test('7-step cross-platform filename sanitization: C#, C++, Persian ZWNJ, reserved device names + superscripts, and 180 UTF-8 byte cap', async () => {
+  const env = createObsidianMock({ isDesktopApp: false, initialFiles: loadRealTemplates() });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const { safeTitle, utf8ByteLength } = CapturePlugin;
+
+  assert.equal(safeTitle('C#'), 'C Sharp');
+  assert.equal(safeTitle('Learn C# & C++'), 'Learn C Sharp & C++');
+  assert.equal(safeTitle('شرایط مشتق\u200Cپذیری C++'), 'شرایط مشتق\u200Cپذیری C++');
+  assert.equal(safeTitle('..a<>:"/\\|?*#^[]  b.. '), 'a b');
+  assert.equal(safeTitle('   ...???   '), 'Untitled');
+
+  for (const reserved of [
+    'CON',
+    'con',
+    'CON.txt',
+    'prn.log',
+    'AUX',
+    'NUL.md',
+    'COM1',
+    'COM9.txt',
+    'LPT1',
+    'lpt9.bak',
+    'COM¹',
+    'COM².txt',
+    'COM³',
+    'LPT¹',
+    'LPT².md',
+    'LPT³',
+  ]) {
+    assert.equal(safeTitle(reserved), `_${reserved}`, `Expected reserved guard on ${reserved}`);
+  }
+  assert.equal(safeTitle('Console'), 'Console');
+  assert.equal(safeTitle('CON1'), 'CON1');
+  assert.equal(safeTitle('COM0'), 'COM0');
+  assert.equal(safeTitle('CON - Guide'), 'CON - Guide');
+
+  // 180 UTF-8 byte cap across long Persian & emoji titles including EX - prefix and collision suffix
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  const longPersian = 'برنامه\u200Cنویسی '.repeat(30);
+  const path1 = await plugin.uniqueNotePath('40 Knowledge', `EX - ${longPersian}`);
+  const file1 = path1.split('/').pop();
+  assert.ok(file1.startsWith('EX - '));
+  assert.ok(file1.endsWith('.md'));
+  assert.ok(utf8ByteLength(file1) <= 180, `Expected <= 180 bytes, got ${utf8ByteLength(file1)}`);
+  // Ensure no broken surrogate halves
+  assert.equal(Buffer.from(file1, 'utf8').toString('utf8'), file1);
+
+  env.state.files.set(path1, new env.TFile(path1));
+  const path2 = await plugin.uniqueNotePath('40 Knowledge', `EX - ${longPersian}`);
+  const file2 = path2.split('/').pop();
+  assert.ok(file2.endsWith(' 2.md'));
+  assert.ok(utf8ByteLength(file2) <= 180, `Expected collision <= 180 bytes, got ${utf8ByteLength(file2)}`);
+
+  const longEmoji = '😀'.repeat(60);
+  const emojiPath = await plugin.uniqueNotePath('40 Knowledge', longEmoji);
+  const emojiFile = emojiPath.split('/').pop();
+  assert.ok(utf8ByteLength(emojiFile) <= 180);
+  assert.equal(Buffer.from(emojiFile, 'utf8').toString('utf8'), emojiFile);
+});
+
+test('Markdown-only guard prevents vault.read on PDF/binary files and blocks remembering/resuming non-.md', async () => {
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles: loadRealTemplates() });
+  const pdf = new env.TFile('90 Attachments/PDFs/book.pdf');
+  const png = new env.TFile('90 Attachments/diagram.png');
+  env.state.files.set(pdf.path, pdf);
+  env.state.files.set(png.path, png);
+
+  let readCalls = 0;
+  const origRead = env.app.vault.read;
+  env.app.vault.read = async f => {
+    if (f.extension !== 'md') {
+      readCalls++;
+      throw new Error(`Must not vault.read non-md file: ${f.path}`);
+    }
+    return origRead(f);
+  };
+
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  plugin.remember(pdf);
+  plugin.remember(png);
+  assert.equal(plugin.lastPath(), null);
+
+  // Even if LAST_PATH held a legacy non-.md path, resume() refuses to open it
+  plugin.storeLastPath(pdf.path);
+  assert.equal(await plugin.resume(), null);
+  assert.deepEqual(await plugin.readProperties(pdf), {});
+  assert.deepEqual(await plugin.readProperties(png), {});
+
+  const ctx = await plugin.resolveHostContext('knowledge', pdf.path);
+  assert.equal(ctx.host, null);
+  assert.equal(readCalls, 0);
+});
+
+test('Insert RLM skips YAML frontmatter, fenced code, math blocks, HRs, and blank lines', () => {
+  const env = createObsidianMock({ isDesktopApp: true });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  const lines = [
+    '---',
+    'type: knowledge',
+    'title: سلام',
+    '---',
+    '',
+    '   ',
+    'پاراگراف اول',
+    '```js',
+    'const x = "سلام";',
+    '```',
+    '~~~',
+    'tilde block line',
+    '~~~',
+    '$$',
+    'x + y = 0',
+    '$$',
+    '$$a + b = c$$',
+    '---',
+    '***',
+    '___',
+    '- مورد فهرست',
+  ];
+  const editor = createEditorMock(lines);
+  editor.setSelection({ line: 0, ch: 0 }, { line: lines.length - 1, ch: 5 });
+  plugin.toggleRlm(editor);
+
+  assert.deepEqual(editor.buf, [
+    '---',
+    'type: knowledge',
+    'title: سلام',
+    '---',
+    '',
+    '   ',
+    '\u200Fپاراگراف اول',
+    '```js',
+    'const x = "سلام";',
+    '```',
+    '~~~',
+    'tilde block line',
+    '~~~',
+    '$$',
+    'x + y = 0',
+    '$$',
+    '$$a + b = c$$',
+    '---',
+    '***',
+    '___',
+    '- \u200Fمورد فهرست',
+  ]);
+
+  // Direct toggleRlmOnLine guard on blank, HR, fence, and math lines
+  assert.equal(CapturePlugin.toggleRlmOnLine(''), '');
+  assert.equal(CapturePlugin.toggleRlmOnLine('   '), '   ');
+  assert.equal(CapturePlugin.toggleRlmOnLine('---'), '---');
+  assert.equal(CapturePlugin.toggleRlmOnLine('***'), '***');
+  assert.equal(CapturePlugin.toggleRlmOnLine('___'), '___');
+  assert.equal(CapturePlugin.toggleRlmOnLine('```ts'), '```ts');
+  assert.equal(CapturePlugin.toggleRlmOnLine('$$x$$'), '$$x$$');
+});
+
+test('Auto-BiDi performance on 20k lines and Live Preview vs Reading View link-text parity', () => {
+  const env = createObsidianMock({ isDesktopApp: false });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const { detectLineDirection, computeLineDirections } = CapturePlugin;
+
+  // 1) BiDi Editor vs Reading View link-text parity
+  const mixedEnLink = 'بخوانید [Introduction to Computer Science](https://example.org/)';
+  const mixedFaLink = 'بخوانید [مقدمه علوم کامپیوتر](https://example.org/course)';
+  const bareEnUrl = 'لینک https://example.org/very/long/english/path/here';
+  assert.equal(detectLineDirection(mixedEnLink), 'ltr');
+  assert.equal(detectLineDirection(mixedFaLink), 'rtl');
+  assert.equal(detectLineDirection(bareEnUrl), 'rtl');
+
+  // Simulate Reading View DOM for those exact lines
+  function makeMockNode(tagName, { classes = [], attrs = {}, children = [], text = null } = {}) {
+    const clsSet = new Set(classes);
+    const node = {
+      nodeType: 1,
+      tagName: tagName.toUpperCase(),
+      attrs: { ...attrs },
+      childNodes: [],
+      parentElement: null,
+      parentNode: null,
+      classList: {
+        add: c => clsSet.add(c),
+        remove: c => clsSet.delete(c),
+        contains: c => clsSet.has(c),
+      },
+      getAttribute: k => (Object.hasOwn(node.attrs, k) ? node.attrs[k] : null),
+      setAttribute: (k, v) => { node.attrs[k] = String(v); },
+      removeAttribute: k => { delete node.attrs[k]; },
+      matches: sel => sel.split(',').some(s => {
+        const t = s.trim();
+        return t.startsWith('.') ? clsSet.has(t.slice(1)) : node.tagName.toLowerCase() === t.toLowerCase();
+      }),
+      closest: sel => {
+        for (let c = node; c; c = c.parentElement) if (c.matches(sel)) return c;
+        return null;
+      },
+      querySelectorAll: sel => {
+        const out = [];
+        const walk = cur => {
+          for (const ch of cur.childNodes) {
+            if (ch.nodeType === 1) {
+              if (ch.matches(sel)) out.push(ch);
+              walk(ch);
+            }
+          }
+        };
+        walk(node);
+        return out;
+      },
+      get textContent() {
+        return node.childNodes.map(c => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join('');
+      },
+    };
+    const kids = text !== null ? [{ nodeType: 3, nodeValue: text }] : children;
+    for (const ch of kids) {
+      ch.parentElement = node;
+      ch.parentNode = node;
+      node.childNodes.push(ch);
+    }
+    return node;
+  }
+
+  let capturedPostProcessor = null;
+  const cmExt = [];
+  const origRegPP = env.obsidian.Plugin.prototype.registerMarkdownPostProcessor;
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.registerMarkdownPostProcessor = fn => { capturedPostProcessor = fn; };
+  plugin.registerEditorExtension = ext => { cmExt.push(ext); };
+  const originalLoad = Module._load;
+  class MockRangeSetBuilder {
+    constructor() { this.items = []; }
+    add(from, to, val) { this.items.push({ from, to, val }); }
+    finish() { return this.items; }
+  }
+  Module._load = function patched(req, parent, isMain) {
+    if (req === '@codemirror/view') {
+      return {
+        Decoration: { none: [], line: spec => spec },
+        ViewPlugin: { fromClass: (cls, opts) => ({ cls, opts }) },
+      };
+    }
+    if (req === '@codemirror/state') return { RangeSetBuilder: MockRangeSetBuilder };
+    return originalLoad.call(this, req, parent, isMain);
+  };
+  try {
+    plugin.onload();
+  } finally {
+    Module._load = originalLoad;
+  }
+  assert.ok(capturedPostProcessor);
+
+  const pEn = makeMockNode('p', {
+    children: [
+      { nodeType: 3, nodeValue: 'بخوانید ' },
+      makeMockNode('a', {
+        classes: ['external-link'],
+        attrs: { href: 'https://example.org/' },
+        text: 'Introduction to Computer Science',
+      }),
+    ],
+  });
+  const pFa = makeMockNode('p', {
+    children: [
+      { nodeType: 3, nodeValue: 'بخوانید ' },
+      makeMockNode('a', {
+        classes: ['external-link'],
+        attrs: { href: 'https://example.org/course' },
+        text: 'مقدمه علوم کامپیوتر',
+      }),
+    ],
+  });
+  const pBare = makeMockNode('p', {
+    children: [
+      { nodeType: 3, nodeValue: 'لینک ' },
+      makeMockNode('a', {
+        classes: ['external-link'],
+        attrs: { href: 'https://example.org/very/long/english/path/here' },
+        text: 'https://example.org/very/long/english/path/here',
+      }),
+    ],
+  });
+  capturedPostProcessor(makeMockNode('div', { children: [pEn, pFa, pBare] }));
+  assert.equal(pEn.attrs.dir, 'ltr');
+  assert.equal(pFa.attrs.dir, 'rtl');
+  assert.equal(pBare.attrs.dir, 'rtl');
+
+  // 2) 20k-line document: ViewPlugin buildDecorations visible-range parity and scoped computation
+  const docLines = ['---', 'type: knowledge', '---'];
+  for (let i = 0; i < 19990; i++) {
+    docLines.push(i % 2 === 0 ? `خط شماره ${i}` : `Line number ${i}`);
+  }
+  docLines.push('```js', 'const درون = "code";', '```', 'پس از بلاک کد', 'Final English line');
+  assert.ok(docLines.length > 19995);
+
+  const visibleIdx = new Set([docLines.length - 3, docLines.length - 2, docLines.length - 1]);
+  const fullDirs = computeLineDirections(docLines);
+  const scopedDirs = computeLineDirections(docLines, visibleIdx);
+  for (const idx of visibleIdx) {
+    assert.equal(scopedDirs[idx], fullDirs[idx]);
+  }
+  assert.equal(scopedDirs[3], null);
+  assert.equal(scopedDirs[docLines.length - 3], null);
+  assert.equal(scopedDirs[docLines.length - 2], 'rtl');
+  assert.equal(scopedDirs[docLines.length - 1], 'ltr');
+
+  // Verify CM6 ViewPlugin executes buildDecorations cleanly on 20k lines
+  const offsets20k = [];
+  let pos20k = 0;
+  for (const l of docLines) {
+    offsets20k.push({ from: pos20k, to: pos20k + l.length, text: l });
+    pos20k += l.length + 1;
+  }
+  const doc20k = {
+    lines: docLines.length,
+    length: pos20k - 1,
+    line: n => ({ number: n, ...offsets20k[n - 1] }),
+    lineAt: p => {
+      let lo = 0;
+      let hi = offsets20k.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (p <= offsets20k[mid].to) hi = mid;
+        else lo = mid + 1;
+      }
+      return { number: lo + 1, ...offsets20k[lo] };
+    },
+  };
+  const rtlLine = offsets20k[docLines.length - 2];
+  const ltrLine = offsets20k[docLines.length - 1];
+  const view20k = {
+    state: { doc: doc20k },
+    visibleRanges: [{ from: offsets20k[docLines.length - 3].from, to: ltrLine.to }],
+  };
+  const vpInst = new cmExt[0].cls(view20k);
+  assert.deepEqual(
+    vpInst.decorations.map(d => ({ from: d.from, dir: d.val.attributes.dir })),
+    [
+      { from: rtlLine.from, dir: 'rtl' },
+      { from: ltrLine.from, dir: 'ltr' },
+    ],
+  );
+});
+
+test('Expand Note hard guards, stale MetadataCache defense, concurrent edit abort, outside-Inbox untyped moves, rename failure, dates, and list coercion', async () => {
+  const notices = [];
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '10 Daily/2026-12-13.md': '---\ntype: daily\ndate: 2026-12-13\n---\n',
+    '50 Library/PDF Extracts/doc.md': '---\ntype: pdf-extract\n---\n',
+    '40 Knowledge/Guide.md': '---\ntype: guide\n---\n',
+    '40 Knowledge/UnknownType.md': '---\ntype: custom_bogus\n---\n',
+    '00 Inbox/StaleCache.md': '---\ntype: daily\ndate: 2026-12-13\n---\nBody\n',
+    '00 Inbox/BadYaml.md': '---\n[broken: yaml\n',
+    '00 Inbox/InvalidDate.md': '---\ntype: knowledge\ndate: 2026-02-30\n---\nBody\n',
+    '00 Inbox/UnsupportedList.md': '---\ntype: knowledge\naliases:\n  - true\n---\nBody\n',
+    '00 Inbox/PersianShamsiAndNumeric.md':
+      '---\ntype: knowledge\ndate: 2026-03-21\ndate_shamsi: "۱۴۰۵/۰۱/۰۱"\naliases:\n  - 1405\n  - "Nowruz"\nrelated:\n  - 42\n---\nBody\n',
+    '40 Knowledge/UntypedOutside.md': 'Loose outside-Inbox note without type.\n',
+    '40 Knowledge/TypedOutside.md': '---\ntype: knowledge\ndate: 2026-12-10\n---\nExisting body.\n',
+    '00 Inbox/ConcurrentChange.md': '---\ntype: knowledge\ndate: 2026-12-10\n---\nBody\n',
+    '00 Inbox/RenameFail.md': '---\ntype: knowledge\ndate: 2026-12-10\n---\nBody\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, notices, initialFiles });
+  // Mock stale metadataCache lying that StaleCache.md has type: knowledge
+  const origGetFileCache = env.app.metadataCache.getFileCache;
+  env.app.metadataCache.getFileCache = f => {
+    if (f?.path === '00 Inbox/StaleCache.md') {
+      return { frontmatter: { type: 'knowledge' } };
+    }
+    return origGetFileCache(f);
+  };
+  // Allow aliases containing boolean/non-string in mockParseYaml for UnsupportedList.md
+  const origYamlParse = env.obsidian.parseYaml;
+  env.obsidian.parseYaml = txt => {
+    const res = origYamlParse(txt);
+    if (Array.isArray(res.aliases) && res.aliases.includes(true)) return res;
+    return res;
+  };
+  // Inject PDF non-md file
+  const pdfFile = new env.TFile('90 Attachments/PDFs/a.pdf');
+  env.state.files.set(pdfFile.path, pdfFile);
+
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  // Hard guards abort with zero edits/renames
+  for (const blockedPath of [
+    '90 Attachments/PDFs/a.pdf',
+    '10 Daily/2026-12-13.md',
+    '50 Library/PDF Extracts/doc.md',
+    '40 Knowledge/Guide.md',
+    '40 Knowledge/UnknownType.md',
+    '00 Inbox/StaleCache.md',
+    '00 Inbox/BadYaml.md',
+    '00 Inbox/InvalidDate.md',
+  ]) {
+    const f = env.app.vault.getAbstractFileByPath(blockedPath);
+    const before = env.state.contents.get(blockedPath);
+    env.state.pickedValue = 'knowledge';
+    assert.equal(await plugin.expand(f), null, `Expected hard guard block for ${blockedPath}`);
+    assert.equal(env.state.contents.get(blockedPath), before);
+    assert.equal(f.path, blockedPath);
+  }
+
+  // Unsupported list structure in aliases aborts cleanly
+  const badListFile = env.app.vault.getAbstractFileByPath('00 Inbox/UnsupportedList.md');
+  env.state.contents.set(badListFile.path, '---\ntype: knowledge\naliases:\n  - true\n---\nBody\n');
+  assert.equal(await plugin.expand(badListFile), null);
+  assert.equal(badListFile.path, '00 Inbox/UnsupportedList.md');
+
+  // Persian/slash date_shamsi normalized to ASCII, numeric aliases/related coerced to strings
+  env.state.pickedValue = 'knowledge';
+  const normFile = env.app.vault.getAbstractFileByPath('00 Inbox/PersianShamsiAndNumeric.md');
+  await plugin.expand(normFile);
+  assert.equal(normFile.path, '40 Knowledge/PersianShamsiAndNumeric.md');
+  const normFm = mockParseYaml(
+    mockGetFrontMatterInfo(env.state.contents.get(normFile.path)).frontmatter,
+  );
+  assert.equal(normFm.date, '2026-03-21');
+  assert.equal(normFm.date_shamsi, '1405-01-01');
+  assert.deepEqual(normFm.aliases, ['1405', 'Nowruz']);
+  assert.deepEqual(normFm.related, ['42']);
+
+  // Outside-Inbox untyped file opens picker and moves to target folder
+  env.state.pickedValue = 'source';
+  const untypedOut = env.app.vault.getAbstractFileByPath('40 Knowledge/UntypedOutside.md');
+  await plugin.expand(untypedOut);
+  assert.equal(untypedOut.path, '50 Library/UntypedOutside.md');
+
+  // Outside-Inbox valid typed file enriches in place without moving
+  env.state.pickedValue = 'source';
+  const typedOut = env.app.vault.getAbstractFileByPath('40 Knowledge/TypedOutside.md');
+  await plugin.expand(typedOut);
+  assert.equal(typedOut.path, '40 Knowledge/TypedOutside.md');
+  assert.ok(env.state.contents.get('40 Knowledge/TypedOutside.md').includes('## Summary'));
+
+  // Concurrent modification while picker is open aborts inside processFrontMatter with zero writes
+  const concFile = env.app.vault.getAbstractFileByPath('00 Inbox/ConcurrentChange.md');
+  env.state.pickedValue = () => {
+    env.state.contents.set(concFile.path, '---\ntype: daily\ndate: 2026-12-10\n---\nBody\n');
+    return 'knowledge';
+  };
+  await assert.rejects(() => plugin.expand(concFile), /concurrent/i);
+  assert.equal(concFile.path, '00 Inbox/ConcurrentChange.md');
+
+  // Explicit renameFile failure report
+  const origRename = env.app.fileManager.renameFile;
+  env.app.fileManager.renameFile = async () => {
+    throw new Error('Disk locked');
+  };
+  env.state.pickedValue = 'knowledge';
+  const renFail = env.app.vault.getAbstractFileByPath('00 Inbox/RenameFail.md');
+  await assert.rejects(() => plugin.expand(renFail), /Disk locked/);
+  assert.ok(notices.some(n => n.message.includes('Disk locked')));
+  env.app.fileManager.renameFile = origRename;
+});
+
+test('Session creation & Expand -> session concurrency queue, scoped scans, unique session_no preservation, canceled picker, and custom vs default titles', async () => {
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '40 Knowledge/Unrelated1.md': '---\ntype: knowledge\n---\n',
+    '00 Inbox/Unrelated2.md': '---\ntype: knowledge\n---\n',
+    '30 Areas/University/Courses/T4 - AI.md': '---\ntype: course\nstatus: active\n---\n# T4 - AI\n',
+    '30 Areas/University/Sessions/Existing S1.md':
+      '---\ntype: session\ncourse: "[[30 Areas/University/Courses/T4 - AI]]"\nsession_no: 2\n---\nBody\n',
+    '00 Inbox/InboxSession.md': '---\ntype: source\n---\nSession notes.\n',
+    '00 Inbox/CanceledSession.md': '---\ntype: source\n---\nStay put.\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles });
+  const readPaths = [];
+  const origRead = env.app.vault.read;
+  env.app.vault.read = async f => {
+    readPaths.push(f.path);
+    return origRead(f);
+  };
+
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  // Verify pickCourse & nextSessionNumber scope scans strictly to Courses/ and Sessions/
+  readPaths.length = 0;
+  env.state.pickedValue = items => items[0];
+  const pickedCourse = await plugin.pickCourse();
+  assert.equal(pickedCourse.path, '30 Areas/University/Courses/T4 - AI.md');
+  assert.equal(readPaths.some(p => p.startsWith('40 Knowledge/') || p.startsWith('00 Inbox/')), false);
+
+  readPaths.length = 0;
+  const nextNo = await plugin.nextSessionNumber(pickedCourse);
+  assert.equal(nextNo, 3);
+  assert.equal(
+    readPaths.every(p => p.startsWith('30 Areas/University/Sessions/')),
+    true,
+  );
+
+  // Concurrent New Session calls (default titles) serialize cleanly via creationQueue -> Session 03 and Session 04
+  env.state.promptedTitle = initial => initial;
+  const p1 = plugin.request('session', '30 Areas/University/Courses/T4 - AI.md');
+  const p2 = plugin.request('session', '30 Areas/University/Courses/T4 - AI.md');
+  const [s3, s4] = await Promise.all([p1, p2]);
+  assert.equal(s3.path, '30 Areas/University/Sessions/T4 - AI - Session 03.md');
+  assert.equal(s4.path, '30 Areas/University/Sessions/T4 - AI - Session 04.md');
+  assert.equal(
+    mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(s3.path)).frontmatter).session_no,
+    3,
+  );
+  assert.equal(
+    mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(s4.path)).frontmatter).session_no,
+    4,
+  );
+
+  // Custom user title preserves custom title while still getting fresh session_no = 5
+  env.state.promptedTitle = 'T4 - AI - Midterm Review';
+  const sCustom = await plugin.request('session', '30 Areas/University/Courses/T4 - AI.md');
+  assert.equal(sCustom.path, '30 Areas/University/Sessions/T4 - AI - Midterm Review.md');
+  assert.equal(
+    mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(sCustom.path)).frontmatter).session_no,
+    5,
+  );
+
+  // Expand -> session assigns nextSessionNumber = 6 and full-path course link
+  env.state.pickedValue = (items, placeholder) =>
+    placeholder.toLowerCase().includes('course') ? items[0].value : 'session';
+  const inboxSess = env.app.vault.getAbstractFileByPath('00 Inbox/InboxSession.md');
+  await plugin.expand(inboxSess);
+  assert.equal(inboxSess.path, '30 Areas/University/Sessions/InboxSession.md');
+  const inboxSessFm = mockParseYaml(
+    mockGetFrontMatterInfo(env.state.contents.get(inboxSess.path)).frontmatter,
+  );
+  assert.equal(inboxSessFm.course, '[[30 Areas/University/Courses/T4 - AI]]');
+  assert.equal(inboxSessFm.session_no, 6);
+
+  // Re-expanding Existing S1.md (already has valid course and unique session_no: 2) preserves session_no: 2
+  const existingSess = env.app.vault.getAbstractFileByPath('30 Areas/University/Sessions/Existing S1.md');
+  await plugin.expand(existingSess);
+  const existingSessFm = mockParseYaml(
+    mockGetFrontMatterInfo(env.state.contents.get(existingSess.path)).frontmatter,
+  );
+  assert.equal(existingSessFm.session_no, 2);
+
+  // Canceling Course Picker on Expand -> session leaves file untouched
+  const cancelSess = env.app.vault.getAbstractFileByPath('00 Inbox/CanceledSession.md');
+  const beforeCancel = env.state.contents.get(cancelSess.path);
+  env.state.pickedValue = (_items, placeholder) =>
+    placeholder.toLowerCase().includes('course') ? null : 'session';
+  assert.equal(await plugin.expand(cancelSess), null);
+  assert.equal(cancelSess.path, '00 Inbox/CanceledSession.md');
+  assert.equal(env.state.contents.get(cancelSess.path), beforeCancel);
+});
+
+test('University relation propagation: Session -> Exercise/Knowledge and Exercise -> Knowledge without transitive clutter', async () => {
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '30 Areas/University/Courses/T4 - AI.md': '---\ntype: course\nstatus: active\n---\n',
+    '30 Areas/University/Sessions/T4 - AI - Session 01.md':
+      '---\ntype: session\ncourse: "[[30 Areas/University/Courses/T4 - AI]]"\nsession_no: 1\n---\n',
+    '40 Knowledge/Search Topic.md': '---\ntype: topic\n---\n',
+    '40 Knowledge/Other Note.md': '---\ntype: knowledge\n---\n',
+    '40 Knowledge/EX - BFS.md':
+      '---\ntype: exercise\nstatus: todo\nrelated:\n  - "[[30 Areas/University/Courses/T4 - AI]]"\n  - "[[30 Areas/University/Sessions/T4 - AI - Session 01]]"\n  - "[[40 Knowledge/Search Topic]]"\n  - "[[40 Knowledge/Other Note]]"\n---\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  const readRelated = p =>
+    mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(p)).frontmatter).related;
+
+  // 1) Session -> New Exercise: [Session, Course]
+  env.state.promptedTitle = 'DFS Traversal';
+  const ex = await plugin.request('exercise', '30 Areas/University/Sessions/T4 - AI - Session 01.md');
+  assert.deepEqual(readRelated(ex.path), [
+    '[[30 Areas/University/Sessions/T4 - AI - Session 01]]',
+    '[[30 Areas/University/Courses/T4 - AI]]',
+  ]);
+
+  // 2) Session -> New Knowledge: [Session, Course]
+  env.state.promptedTitle = 'Graph Search Notes';
+  const kFromSess = await plugin.request(
+    'knowledge',
+    '30 Areas/University/Sessions/T4 - AI - Session 01.md',
+  );
+  assert.deepEqual(readRelated(kFromSess.path), [
+    '[[30 Areas/University/Sessions/T4 - AI - Session 01]]',
+    '[[30 Areas/University/Courses/T4 - AI]]',
+  ]);
+
+  // 3) Exercise -> New Knowledge: [Exercise, Course, Session] only (no Topic or Other Note)
+  env.state.promptedTitle = 'BFS Proof';
+  const kFromEx = await plugin.request('knowledge', '40 Knowledge/EX - BFS.md');
+  assert.deepEqual(readRelated(kFromEx.path), [
+    '[[40 Knowledge/EX - BFS]]',
+    '[[30 Areas/University/Courses/T4 - AI]]',
+    '[[30 Areas/University/Sessions/T4 - AI - Session 01]]',
+  ]);
+});
+
+test('Quick Capture Inbox H1 -> filename on Expand ignores #tag, empty H1, Web Clips, and custom names', async () => {
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '00 Inbox/2026-12-13-101500.md': '---\ntype: knowledge\ndate: 2026-12-13\n---\n\n# Learn C# Basics\nBody.\n',
+    '00 Inbox/2026-12-13-101500-1.md': '---\ntype: knowledge\ndate: 2026-12-13\n---\n#tagNotH1\nBody.\n',
+    '00 Inbox/2026-12-13-101501.md': '---\ntype: knowledge\ndate: 2026-12-13\n---\n# ???\nBody.\n',
+    '00 Inbox/2026-12-13-101502.md': '---\ntype: knowledge\ndate: 2026-12-13\n---\n# CON\nExercise body.\n',
+    '00 Inbox/2026-12-13-101503.md': '---\ntype: knowledge\ndate: 2026-12-13\n---\n# \u200Fشرایط مشتق\u200Cپذیری\nBody.\n',
+    '00 Inbox/Web Clip Title.md': '---\ntype: source\nsource_type: article\nstatus: to-read\n---\n# Different Body H1\nClip.\n',
+    '00 Inbox/Custom Note.md': '# Another H1 Heading\nCustom.\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  env.state.pickedValue = 'knowledge';
+  const f1 = env.app.vault.getAbstractFileByPath('00 Inbox/2026-12-13-101500.md');
+  await plugin.expand(f1);
+  assert.equal(f1.path, '40 Knowledge/Learn C Sharp Basics.md');
+
+  const fTag = env.app.vault.getAbstractFileByPath('00 Inbox/2026-12-13-101500-1.md');
+  await plugin.expand(fTag);
+  assert.equal(fTag.path, '40 Knowledge/2026-12-13-101500-1.md');
+
+  const fEmpty = env.app.vault.getAbstractFileByPath('00 Inbox/2026-12-13-101501.md');
+  await plugin.expand(fEmpty);
+  assert.equal(fEmpty.path, '40 Knowledge/2026-12-13-101501.md');
+
+  env.state.pickedValue = 'exercise';
+  const fReserved = env.app.vault.getAbstractFileByPath('00 Inbox/2026-12-13-101502.md');
+  await plugin.expand(fReserved);
+  assert.equal(fReserved.path, '40 Knowledge/EX - _CON.md');
+
+  env.state.pickedValue = 'knowledge';
+  const fZwnj = env.app.vault.getAbstractFileByPath('00 Inbox/2026-12-13-101503.md');
+  await plugin.expand(fZwnj);
+  assert.equal(fZwnj.path, '40 Knowledge/شرایط مشتق\u200Cپذیری.md');
+  assert.equal(fZwnj.basename.includes('\u200F'), false);
+
+  // Web Clips & custom-named Inbox files must NEVER be renamed from body H1
+  env.state.pickedValue = 'source';
+  const fClip = env.app.vault.getAbstractFileByPath('00 Inbox/Web Clip Title.md');
+  await plugin.expand(fClip);
+  assert.equal(fClip.path, '50 Library/Web Clip Title.md');
+
+  env.state.pickedValue = 'knowledge';
+  const fCustom = env.app.vault.getAbstractFileByPath('00 Inbox/Custom Note.md');
+  await plugin.expand(fCustom);
+  assert.equal(fCustom.path, '40 Knowledge/Custom Note.md');
+});
+
+test('PDF page citation injection on New Knowledge from pdf-extract and silent skip rules', async () => {
+  const extractPath = '50 Library/PDF Extracts/lecture.md';
+  const extractContent =
+    '---\n' +
+    'type: pdf-extract\n' +
+    'source_pdf: "[[90 Attachments/PDFs/lecture.pdf]]"\n' +
+    '---\n' +
+    '# lecture\n\n' +
+    'Intro without heading.\n\n' +
+    '## [[90 Attachments/PDFs/lecture.pdf#page=7|صفحه 7]]\n\n' +
+    '### Subsection\n' +
+    'Cursor line on page 7.\n\n' +
+    '## [[90 Attachments/PDFs/lecture.pdf#page=8|صفحات 8 تا 10]]\n\n' +
+    'Fallback range paragraph.\n\n' +
+    '## [[90 Attachments/PDFs/other.pdf#page=12|صفحه 12]]\n\n' +
+    'Mismatched PDF paragraph.\n';
+
+  const initialFiles = {
+    ...loadRealTemplates(),
+    [extractPath]: extractContent,
+  };
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles });
+  const pdfFile = new env.TFile('90 Attachments/PDFs/lecture.pdf');
+  const extractFile = env.app.vault.getAbstractFileByPath(extractPath);
+  env.state.files.set(pdfFile.path, pdfFile);
+  const extractLines = extractContent.split('\n');
+
+  let viewMode = 'source';
+  let cursorLine = extractLines.indexOf('Cursor line on page 7.');
+  const activeView = new env.obsidian.MarkdownView();
+  activeView.file = extractFile;
+  activeView.getMode = () => viewMode;
+  activeView.editor = {
+    getCursor: () => ({ line: cursorLine, ch: 0 }),
+    getLine: n => extractLines[n],
+  };
+  env.app.workspace.getActiveViewOfType = () => activeView;
+
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  // 1) Valid cursor under single-page heading matching source_pdf -> injects Source under ## Notes
+  env.state.promptedTitle = 'Page 7 Concept';
+  const k1 = await plugin.request('knowledge', extractPath);
+  const k1Content = env.state.contents.get(k1.path);
+  assert.ok(
+    k1Content.includes('## Notes\n\nSource: [[90 Attachments/PDFs/lecture.pdf#page=7|صفحه 7]]'),
+    `Unexpected note body: ${k1Content}`,
+  );
+
+  // 2) Reading View -> silently skipped
+  viewMode = 'preview';
+  env.state.promptedTitle = 'Reading View Note';
+  const k2 = await plugin.request('knowledge', extractPath);
+  assert.equal(env.state.contents.get(k2.path).includes('Source: [['), false);
+
+  // 3) No heading above cursor -> silently skipped
+  viewMode = 'source';
+  cursorLine = extractLines.indexOf('Intro without heading.');
+  env.state.promptedTitle = 'Above Heading Note';
+  const k3 = await plugin.request('knowledge', extractPath);
+  assert.equal(env.state.contents.get(k3.path).includes('Source: [['), false);
+
+  // 4) Multi-page fallback range -> silently skipped
+  cursorLine = extractLines.indexOf('Fallback range paragraph.');
+  env.state.promptedTitle = 'Multi Page Note';
+  const k4 = await plugin.request('knowledge', extractPath);
+  assert.equal(env.state.contents.get(k4.path).includes('Source: [['), false);
+
+  // 5) Path mismatch -> silently skipped
+  cursorLine = extractLines.indexOf('Mismatched PDF paragraph.');
+  env.state.promptedTitle = 'Wrong PDF Note';
+  const k5 = await plugin.request('knowledge', extractPath);
+  assert.equal(env.state.contents.get(k5.path).includes('Source: [['), false);
+});
+
+test('Bilingual Course Picker search matches course aliases while displaying course basename', async () => {
+  const faCourse = 'T4 - طراحی الگوریتم\u200Cها';
+  const initialFiles = {
+    ...loadRealTemplates(),
+    [`30 Areas/University/Courses/${faCourse}.md`]:
+      '---\ntype: course\nstatus: active\naliases:\n  - "Algorithms"\n  - "CS401"\n---\n',
+    '30 Areas/University/Courses/T4 - Operating Systems.md':
+      '---\ntype: course\nstatus: active\naliases: []\n---\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles });
+  let capturedPickerItems = null;
+  const OrigSuggest = env.obsidian.SuggestModal;
+  env.obsidian.SuggestModal = class SpySuggest extends OrigSuggest {
+    open() {
+      capturedPickerItems = this.getSuggestions('cs401');
+      assert.deepEqual(
+        this.getSuggestions('algorithms').map(i => i.label),
+        [faCourse],
+      );
+      assert.deepEqual(
+        this.getSuggestions('الگوریتم').map(i => i.label),
+        [faCourse],
+      );
+      super.open();
+    }
+  };
+
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  env.state.pickedValue = items => items.find(i => i.label === faCourse)?.value;
+  env.state.promptedTitle = initial => initial;
+  const session = await plugin.request('session', '00 Home.md');
+  assert.equal(capturedPickerItems.length, 1);
+  assert.equal(capturedPickerItems[0].label, faCourse);
+  assert.equal(session.path, `30 Areas/University/Sessions/${faCourse} - Session 01.md`);
+});
+
+test('ivium-dates Fill Dual Dates normalizes Persian/slash date_shamsi, adds canonical Jalali alias in Daily folder, coerces numeric aliases, and rejects invalid dates', async () => {
+  const initialFiles = {
+    '.obsidian/daily-notes.json': JSON.stringify({
+      folder: '10 Daily',
+      format: 'YYYY-MM-DD',
+      template: '99 System/Templates/07 Daily',
+    }),
+    '10 Daily/2026-03-21.md':
+      '---\ntype: daily\ndate: 2026-03-21\ndate_shamsi: "۱۴۰۵/۰۱/۰۱"\naliases:\n  - 1405\n  - "Norooz"\n---\n# 2026-03-21\n',
+    '10 Daily/2026-03-22.md':
+      '---\ntype: daily\ndate: 2026-03-20\ndate_shamsi: ""\n---\n',
+    '40 Knowledge/Valid.md':
+      '---\ntype: knowledge\ndate: 2026-03-21\ndate_shamsi: "۱۴۰۵/۰۱/۰۱"\naliases:\n  - 99\n---\n',
+    '40 Knowledge/InvalidDate.md':
+      '---\ntype: knowledge\ndate: 2026-02-30\ndate_shamsi: ""\n---\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: false, initialFiles });
+  const { Exported: DatesPlugin } = loadModuleWithMocks(DATES_JS_PATH, { obsidian: env.obsidian });
+  const dates = new DatesPlugin(env.app, {});
+  await dates.onload();
+
+  const fillCmd = dates._commands.find(c => c.id === 'fill-dual-date');
+  assert.ok(fillCmd);
+
+  // 1) Daily note via Fill Dual Dates command normalizes Persian/slash date_shamsi, coerces numeric aliases, and adds canonical Jalali alias
+  const dailyOk = env.app.vault.getAbstractFileByPath('10 Daily/2026-03-21.md');
+  env.state.activeFile = dailyOk;
+  await fillCmd.callback();
+  const fmDaily = mockParseYaml(
+    mockGetFrontMatterInfo(env.state.contents.get(dailyOk.path)).frontmatter,
+  );
+  assert.equal(fmDaily.date_shamsi, '1405-01-01');
+  assert.deepEqual(fmDaily.aliases, ['1405', 'Norooz', '1405-01-01']);
+
+  // Idempotent on re-run
+  await dates.completeDate(dailyOk);
+  const fmDaily2 = mockParseYaml(
+    mockGetFrontMatterInfo(env.state.contents.get(dailyOk.path)).frontmatter,
+  );
+  assert.deepEqual(fmDaily2.aliases, ['1405', 'Norooz', '1405-01-01']);
+
+  // 2) Daily note whose date disagrees with ISO filename rejects
+  const dailyBad = env.app.vault.getAbstractFileByPath('10 Daily/2026-03-22.md');
+  await assert.rejects(() => dates.completeDate(dailyBad), /does not match the daily note filename/i);
+
+  // 3) Non-daily note normalizes date_shamsi & coerces numeric aliases WITHOUT adding date_shamsi to aliases
+  const noteOk = env.app.vault.getAbstractFileByPath('40 Knowledge/Valid.md');
+  await dates.completeDate(noteOk);
+  const fmNote = mockParseYaml(
+    mockGetFrontMatterInfo(env.state.contents.get(noteOk.path)).frontmatter,
+  );
+  assert.equal(fmNote.date_shamsi, '1405-01-01');
+  assert.deepEqual(fmNote.aliases, ['99']);
+
+  // 4) Non-daily note with invalid date rejects
+  const noteBad = env.app.vault.getAbstractFileByPath('40 Knowledge/InvalidDate.md');
+  await assert.rejects(() => dates.completeDate(noteBad), /valid YYYY-MM-DD/i);
 });

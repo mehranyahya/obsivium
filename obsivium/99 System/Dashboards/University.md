@@ -9,7 +9,7 @@ aliases:
 [[00 Home|Home]]
 
 ```ivium-create
-term course
+term
 ```
 
 ## Active Courses

@@ -36,8 +36,9 @@ function Add-VaultDirectory {
 
     foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
         if (
-            $item.Name -in '.stversions', '.smart-env', '.trash' -or
+            $item.Name -in '.stversions', '.smart-env', '.trash', '.env' -or
             $item.Name -like '.stfolder*' -or
+            $item.Name -like '.env.*' -or
             (-not $item.PSIsContainer -and $item.Name -like '*.tmp')
         ) {
             continue

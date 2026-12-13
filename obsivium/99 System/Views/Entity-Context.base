@@ -24,6 +24,7 @@ properties:
 formulas:
   related_paths: if(note.related, list(note.related).filter(value && value.isType("link") && value.asFile()).map(value.asFile().path), [])
   related_links: if(note.related, list(note.related).filter(value).map(if(value && value.isType("link") && value.asFile(), value.asFile().asLink(value.asFile().basename), value)), [])
+  review_priority: 'if(file.hasTag("mistake") || file.hasTag("exam") || note.status == "review", 0, 1)'
 views:
 - type: table
   name: Related Notes
@@ -52,6 +53,8 @@ views:
     - file.inFolder("40 Knowledge")
     - note.type == "exercise"
   sort:
+  - property: formula.review_priority
+    direction: ASC
   - property: note.date
     direction: DESC
   - property: file.name

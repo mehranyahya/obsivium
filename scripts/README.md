@@ -1,8 +1,10 @@
 # Selective PDF to Markdown Extractor (`scripts/pdf_to_md.py`)
 
-Optional desktop helper for converting Persian, English, or scanned PDFs into chunked, resumable, searchable Obsidian Markdown notes using either the **Gemini API** (`google-genai`) or an **OpenAI-compatible gateway** (such as OpenRouter or regional proxies).
+Optional desktop helper for converting Persian, English, or scanned PDFs into chunked, resumable, searchable Obsidian Markdown notes using either the **Gemini API** (`google-genai`) or an **OpenAI-compatible gateway** (such as OpenRouter, OpenAI, or custom proxies).
 
-Extracted notes are written to `obsivium/50 Library/PDF Extracts/` (created on demand when you run extraction) while keeping source PDFs in `obsivium/90 Attachments/PDFs/` untouched. All `obsivium/99 System/Views/*.base` dashboards explicitly filter out `type: pdf-extract` and `!file.inFolder("50 Library/PDF Extracts")`, so extracted files stay searchable in Obsidian Search (`Ctrl+Shift+F`) and Omnisearch (`Ctrl+Alt+F`) without cluttering reading queues.
+`obsivium/90 Attachments/PDFs/` acts as an **opt-in batch OCR queue** when running `scripts/pdf_to_md.py` without an explicit file path — store only PDFs you want batch-extracted there, or pass a single PDF file path. Extracted notes are written to `obsivium/50 Library/PDF Extracts/` (created on demand when you run extraction) while keeping source PDFs in `obsivium/90 Attachments/PDFs/` untouched. All `obsivium/99 System/Views/*.base` dashboards explicitly filter out `type: pdf-extract` and `!file.inFolder("50 Library/PDF Extracts")`, so extracted files stay searchable in Obsidian Search (`Ctrl+Shift+F`) and Omnisearch (`Ctrl+Alt+F`) without cluttering reading queues.
+
+Keep your live Syncthing vault (`obsivium/`) **outside** the Git working tree (for example `C:\Vaults\obsivium\`). If you use Desktop OCR (`obsivium:extract-pdf-md`), place sibling `scripts/` and `.env` next to that live vault directory (e.g., `C:\Vaults\scripts\` and `C:\Vaults\.env`), and pass the live vault's absolute `-VaultPath` to `Setup-Windows.ps1` and `Backup-Vault.ps1`.
 
 ## Features
 
@@ -26,7 +28,7 @@ Dependencies (`scripts/requirements.txt`):
 
 ## Configuration (`.env` / Environment)
 
-Place environment variables in your shell or in `.env` at the repository root (`.env` is gitignored; shell variables take precedence).
+Place environment variables in your shell or in `.env` beside `scripts/` (at the repository root or alongside your external live vault directory; `.env` and `.env.*` at any depth are excluded by `.gitignore`, `obsivium/.stignore`, and `Backup-Vault.ps1`, and shell variables take precedence).
 
 ### 1. Native Gemini API
 
@@ -45,18 +47,30 @@ OPENROUTER_API_KEY=YOUR_OPENROUTER_API_KEY
 PDF_API_MODEL=google/gemini-2.5-flash
 ```
 
-### 3. Generic OpenAI-Compatible Proxy
+### 3. Official OpenAI API
+
+```env
+PDF_API_BASE_URL=https://api.openai.com/v1
+OPENAI_API_KEY=YOUR_OPENAI_API_KEY
+PDF_API_MODEL=gpt-4.1-mini
+```
+
+### 4. Custom OpenAI-Compatible Gateway
 
 ```env
 PDF_API_BASE_URL=https://api.example.com/v1
-PDF_API_KEY=YOUR_API_KEY
+PDF_API_KEY=YOUR_GATEWAY_API_KEY
 PDF_API_MODEL=gemini-2.5-flash
 ```
 
 Resolution order:
 - **Provider:** `--provider` > `PDF_API_PROVIDER` > `auto` (`openai` when `--base-url` / `PDF_API_BASE_URL` / `OPENAI_BASE_URL` is set, otherwise `gemini`).
 - **Model:** `--model` > `PDF_API_MODEL` > `GEMINI_MODEL` > (`google/gemini-2.5-flash` when host is strictly `openrouter.ai` or `*.openrouter.ai` over `http`/`https`, otherwise `gemini-2.5-flash`).
-- **OpenAI API key:** `PDF_API_KEY` > `OPENAI_API_KEY` > `OPENROUTER_API_KEY` > `GEMINI_API_KEY`.
+- **Strict per-provider API key (no cross-provider fallback):**
+  - Native Gemini (`gemini`): `GEMINI_API_KEY` only.
+  - OpenRouter (`openrouter.ai` / `*.openrouter.ai`): `OPENROUTER_API_KEY` only.
+  - OpenAI (`api.openai.com`): `OPENAI_API_KEY` only.
+  - Custom OpenAI-compatible gateways (any other OpenAI-compatible `--base-url` / `PDF_API_BASE_URL` / `OPENAI_BASE_URL`): `PDF_API_KEY` only.
 
 ## CLI Usage
 

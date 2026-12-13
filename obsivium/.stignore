@@ -7,6 +7,9 @@
 /.obsidian/plugins/text-extractor/data.json
 /.smart-env/
 /.smart-connections/
+.trash
+.env
+.env.*
 *.tmp
 (?d).DS_Store
 (?d)Thumbs.db

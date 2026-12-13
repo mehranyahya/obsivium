@@ -42,9 +42,18 @@ if (-not (Test-Path -LiteralPath $pluginsRoot -PathType Container)) {
     New-Item -ItemType Directory -Path $pluginsRoot -Force | Out-Null
 }
 
+function Assert-NonEmptyLeaf {
+    param([string]$Path, [string]$Label)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf) -or ((Get-Item -LiteralPath $Path).Length -le 0)) {
+        throw ("{0} is missing or empty: {1}" -f $Label, $Path)
+    }
+}
+
 function Read-PluginManifest {
     param([string]$Path, [string]$PluginId)
 
+    Assert-NonEmptyLeaf -Path $Path -Label 'manifest.json'
     $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
     $manifest = ConvertFrom-Json -InputObject $raw
     if (-not $raw.TrimStart().StartsWith('{') -or $manifest.id -isnot [string] -or $manifest.id -cne $PluginId) {
@@ -52,6 +61,96 @@ function Read-PluginManifest {
     }
 
     return $manifest
+}
+
+function Install-StagedPluginFiles {
+    param(
+        [string]$StageDir,
+        [string]$TargetDir,
+        [string]$BackupDir,
+        [string[]]$FileNames,
+        [string]$PluginId
+    )
+
+    foreach ($fileName in $FileNames) {
+        Assert-NonEmptyLeaf -Path (Join-Path $StageDir $fileName) -Label ("Staged {0}" -f $fileName)
+    }
+
+    $targetDirExisted = Test-Path -LiteralPath $TargetDir -PathType Container
+    if (-not $targetDirExisted) {
+        New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
+    }
+    New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
+
+    $backups = @{}
+    foreach ($fileName in $FileNames) {
+        $destFile = Join-Path $TargetDir $fileName
+        if (Test-Path -LiteralPath $destFile -PathType Leaf) {
+            $backupFile = Join-Path $BackupDir $fileName
+            [System.IO.File]::Copy($destFile, $backupFile, $true)
+            $backups[$fileName] = $backupFile
+        } else {
+            $backups[$fileName] = $null
+        }
+    }
+
+    $tempFiles = @{}
+    $swapped = $false
+    try {
+        foreach ($fileName in $FileNames) {
+            $stageFile = Join-Path $StageDir $fileName
+            $tmpDest = Join-Path $TargetDir ('.' + $fileName + '.' + [guid]::NewGuid().ToString('N') + '.tmp')
+            [System.IO.File]::Copy($stageFile, $tmpDest, $true)
+            Assert-NonEmptyLeaf -Path $tmpDest -Label ("Temporary {0}" -f $fileName)
+            $tempFiles[$fileName] = $tmpDest
+        }
+
+        foreach ($fileName in $FileNames) {
+            $tmpDest = $tempFiles[$fileName]
+            $destFile = Join-Path $TargetDir $fileName
+            if (Test-Path -LiteralPath $destFile -PathType Leaf) {
+                [System.IO.File]::Replace($tmpDest, $destFile, [NullString]::Value)
+            } else {
+                [System.IO.File]::Move($tmpDest, $destFile)
+            }
+            $swapped = $true
+            $tempFiles.Remove($fileName)
+        }
+
+        foreach ($fileName in $FileNames) {
+            Assert-NonEmptyLeaf -Path (Join-Path $TargetDir $fileName) -Label ("Installed {0}" -f $fileName)
+        }
+        $null = Read-PluginManifest -Path (Join-Path $TargetDir 'manifest.json') -PluginId $PluginId
+    } catch {
+        if ($swapped) {
+            foreach ($fileName in $FileNames) {
+                $destFile = Join-Path $TargetDir $fileName
+                $backupFile = $backups[$fileName]
+                try {
+                    if ($null -ne $backupFile -and (Test-Path -LiteralPath $backupFile -PathType Leaf)) {
+                        [System.IO.File]::Copy($backupFile, $destFile, $true)
+                    } elseif (Test-Path -LiteralPath $destFile -PathType Leaf) {
+                        [System.IO.File]::Delete($destFile)
+                    }
+                } catch {
+                    Write-Host ("Warning: Failed to roll back {0}: {1}" -f $destFile, $_.Exception.Message) -ForegroundColor Yellow
+                }
+            }
+        }
+        if (-not $targetDirExisted -and (Test-Path -LiteralPath $TargetDir -PathType Container)) {
+            $remaining = @(Get-ChildItem -LiteralPath $TargetDir -Force -ErrorAction SilentlyContinue)
+            if ($remaining.Count -eq 0) {
+                Remove-Item -LiteralPath $TargetDir -Force -ErrorAction SilentlyContinue
+            }
+        }
+        throw
+    } finally {
+        foreach ($tmpPath in @($tempFiles.Values)) {
+            if ($tmpPath -and (Test-Path -LiteralPath $tmpPath -PathType Leaf)) {
+                Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
 }
 
 $pluginsToInstall = @(
@@ -66,28 +165,10 @@ $readyPluginIds = New-Object 'System.Collections.Generic.List[string]'
 $installedPlugins = New-Object 'System.Collections.Generic.List[object]'
 $failedPlugins    = New-Object 'System.Collections.Generic.List[object]'
 $communityPluginsError = $false
-$legacyCleanupError = $false
-$legacyPluginId = 'smart-connections'
 
 Write-Host 'Starting OBSIVIUM Windows setup...' -ForegroundColor Cyan
 
 try {
-    $legacyFolders = @(
-        (Join-Path $pluginsRoot $legacyPluginId)
-        (Join-Path (Split-Path -Parent $obsidianDir) '.smart-env')
-    )
-    foreach ($legacyFolder in $legacyFolders) {
-        try {
-            if (Test-Path -LiteralPath $legacyFolder -PathType Container) {
-                [System.IO.Directory]::Delete($legacyFolder, $true)
-                Write-Host ("Removed legacy Smart Connections folder: {0}" -f $legacyFolder) -ForegroundColor Green
-            }
-        } catch {
-            $legacyCleanupError = $true
-            Write-Host ("Error removing legacy folder {0}: {1}" -f $legacyFolder, $_.Exception.Message) -ForegroundColor Red
-        }
-    }
-
     foreach ($pluginSpec in $pluginsToInstall) {
         $repo = $pluginSpec.Repo
         $displayName = $pluginSpec.DisplayName
@@ -116,6 +197,7 @@ try {
             }
 
             $stageDir = Join-Path $tempRoot $pluginId
+            $backupDir = Join-Path $tempRoot ($pluginId + '-backup')
             New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
             $baseUrl = "https://github.com/$repo/releases/latest/download"
             $stageManifest = Join-Path $stageDir 'manifest.json'
@@ -130,16 +212,16 @@ try {
             $pluginName    = if ($manifest.name) { [string]$manifest.name } else { $displayName }
 
             Invoke-WebRequest -Uri "$baseUrl/main.js" -OutFile $stageMain -UseBasicParsing -TimeoutSec 120
-            if (-not (Test-Path -LiteralPath $stageMain -PathType Leaf) -or ((Get-Item -LiteralPath $stageMain).Length -le 0)) {
-                throw 'Downloaded main.js is missing or empty.'
-            }
+            Assert-NonEmptyLeaf -Path $stageMain -Label 'Downloaded main.js'
 
-            $hasStyles = $false
+            $expectedFiles = New-Object 'System.Collections.Generic.List[string]'
+            $expectedFiles.Add('manifest.json') | Out-Null
+            $expectedFiles.Add('main.js') | Out-Null
+
             try {
                 Invoke-WebRequest -Uri "$baseUrl/styles.css" -OutFile $stageStyles -UseBasicParsing -TimeoutSec 60
-                if ((Test-Path -LiteralPath $stageStyles -PathType Leaf) -and ((Get-Item -LiteralPath $stageStyles).Length -gt 0)) {
-                    $hasStyles = $true
-                }
+                Assert-NonEmptyLeaf -Path $stageStyles -Label 'Downloaded styles.css'
+                $expectedFiles.Add('styles.css') | Out-Null
             } catch {
                 $statusCode = $null
                 if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
@@ -154,15 +236,7 @@ try {
                 }
             }
 
-            if (-not (Test-Path -LiteralPath $targetPluginDir -PathType Container)) {
-                New-Item -ItemType Directory -Path $targetPluginDir -Force | Out-Null
-            }
-
-            Copy-Item -LiteralPath $stageManifest -Destination $targetManifest -Force
-            Copy-Item -LiteralPath $stageMain     -Destination $targetMain -Force
-            if ($hasStyles) {
-                Copy-Item -LiteralPath $stageStyles -Destination (Join-Path $targetPluginDir 'styles.css') -Force
-            }
+            Install-StagedPluginFiles -StageDir $stageDir -TargetDir $targetPluginDir -BackupDir $backupDir -FileNames @($expectedFiles.ToArray()) -PluginId $pluginId
 
             $readyPluginIds.Add($pluginId)
             $installedPlugins.Add([PSCustomObject]@{
@@ -184,36 +258,42 @@ try {
         }
     }
 
-    # Update community-plugins.json idempotently (UTF-8 without BOM), preserving entries like pdf-plus
+    # Update community-plugins.json atomically and idempotently (UTF-8 without BOM), preserving existing entries
     $communityPluginsPath = Join-Path $obsidianDir 'community-plugins.json'
     $fileExisted = Test-Path -LiteralPath $communityPluginsPath -PathType Leaf
     if ($readyPluginIds.Count -gt 0 -or $fileExisted) {
         $enabledIds = New-Object 'System.Collections.Generic.List[string]'
+        $tempCommunityPlugins = $null
 
         try {
             $hadBom = $false
-            $legacyEntryRemoved = $false
             if ($fileExisted) {
                 $rawBytes = [System.IO.File]::ReadAllBytes($communityPluginsPath)
+                if ($rawBytes.Length -eq 0) {
+                    throw 'community-plugins.json is empty; refusing to overwrite existing plugin configuration.'
+                }
                 $hadBom = ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF)
                 $rawJson = [System.Text.Encoding]::UTF8.GetString($rawBytes).TrimStart([char]0xFEFF)
 
-                if (-not [string]::IsNullOrWhiteSpace($rawJson)) {
-                    $parsed = ConvertFrom-Json -InputObject ('{"enabledIds":' + $rawJson + '}')
-                    if ($parsed.enabledIds -isnot [System.Array] -or @($parsed.PSObject.Properties).Count -ne 1) {
-                        throw 'community-plugins.json is not a valid JSON array.'
+                if ([string]::IsNullOrWhiteSpace($rawJson)) {
+                    throw 'community-plugins.json is empty; refusing to overwrite existing plugin configuration.'
+                }
+
+                $parsed = ConvertFrom-Json -InputObject $rawJson
+                if ($null -eq $parsed -or $parsed -isnot [System.Array]) {
+                    throw 'community-plugins.json is not a valid JSON array; refusing to overwrite.'
+                }
+                foreach ($entry in $parsed) {
+                    if ($entry -isnot [string] -or [string]::IsNullOrWhiteSpace($entry)) {
+                        throw 'community-plugins.json contains an invalid or empty plugin entry; refusing to overwrite.'
                     }
-                    foreach ($entry in $parsed.enabledIds) {
-                        if ($entry -is [string] -and $entry -ceq $legacyPluginId) {
-                            $legacyEntryRemoved = $true
-                        } elseif ($entry -is [string] -and -not [string]::IsNullOrWhiteSpace($entry)) {
-                            $enabledIds.Add($entry) | Out-Null
-                        }
+                    if (-not $enabledIds.Contains($entry)) {
+                        $enabledIds.Add($entry) | Out-Null
                     }
                 }
             }
 
-            $listChanged = -not $fileExisted -or $legacyEntryRemoved
+            $listChanged = -not $fileExisted
             foreach ($pluginId in $readyPluginIds) {
                 if (-not $enabledIds.Contains($pluginId)) {
                     $enabledIds.Add($pluginId) | Out-Null
@@ -223,14 +303,22 @@ try {
 
             if ($listChanged -or $hadBom) {
                 $jsonOutput = (ConvertTo-Json -InputObject @($enabledIds.ToArray())) -replace "`r`n", "`n"
-                [System.IO.File]::WriteAllText($communityPluginsPath, $jsonOutput + "`n", $utf8NoBom)
-                if ($legacyEntryRemoved) {
-                    Write-Host 'Removed legacy Smart Connections entry from community-plugins.json.' -ForegroundColor Green
+                $tempCommunityPlugins = Join-Path $obsidianDir ('.community-plugins.json.' + [guid]::NewGuid().ToString('N') + '.tmp')
+                [System.IO.File]::WriteAllText($tempCommunityPlugins, $jsonOutput + "`n", $utf8NoBom)
+                if ($fileExisted) {
+                    [System.IO.File]::Replace($tempCommunityPlugins, $communityPluginsPath, [NullString]::Value)
+                } else {
+                    [System.IO.File]::Move($tempCommunityPlugins, $communityPluginsPath)
                 }
+                $tempCommunityPlugins = $null
             }
         } catch {
             $communityPluginsError = $true
             Write-Host ("Error updating community-plugins.json (left unchanged): {0}" -f $_.Exception.Message) -ForegroundColor Red
+        } finally {
+            if ($tempCommunityPlugins -and (Test-Path -LiteralPath $tempCommunityPlugins -PathType Leaf)) {
+                Remove-Item -LiteralPath $tempCommunityPlugins -Force -ErrorAction SilentlyContinue
+            }
         }
     }
 } finally {
@@ -282,7 +370,7 @@ Write-Host '  2. Import web-clipper-inbox.json in Obsidian Web Clipper.'
 Write-Host '  3. Place source PDFs in obsivium/90 Attachments/PDFs/ (extracts write to obsivium/50 Library/PDF Extracts/).'
 Write-Host '===============================================================' -ForegroundColor Cyan
 
-if ($failedPlugins.Count -gt 0 -or $communityPluginsError -or $legacyCleanupError) {
+if ($failedPlugins.Count -gt 0 -or $communityPluginsError) {
     exit 1
 }
 

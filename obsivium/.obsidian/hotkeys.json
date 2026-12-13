@@ -42,5 +42,14 @@
       ],
       "key": "M"
     }
+  ],
+  "obsivium:expand-note": [
+    {
+      "modifiers": [
+        "Mod",
+        "Alt"
+      ],
+      "key": "X"
+    }
   ]
 }

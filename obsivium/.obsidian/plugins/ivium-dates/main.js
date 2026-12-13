@@ -90,9 +90,14 @@ function isoDateValue(value) {
   return match ? match[1] : trimmed;
 }
 
+function isDailyNote(file, dailyFolder = DAILY_FOLDER) {
+  const folder = file?.parent?.path === '/' ? '' : file?.parent?.path;
+  return folder === dailyFolder && validISO(file?.basename);
+}
+
 function noteDate(file, fm, dailyFolder = DAILY_FOLDER) {
   const folder = file?.parent?.path === '/' ? '' : file?.parent?.path;
-  const daily = folder === dailyFolder && validISO(file?.basename);
+  const daily = isDailyNote(file, dailyFolder);
   const raw = fm?.date;
   const missing = raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim());
   const value = isoDateValue(raw);
@@ -123,19 +128,47 @@ function samePersianDate(value, expected) {
 
 function fillDates(fm, iso) {
   const dates = datePair(iso);
-  if (fm.date_shamsi && !samePersianDate(fm.date_shamsi, dates.persian)) {
+  if (
+    fm.date_shamsi !== undefined &&
+    fm.date_shamsi !== null &&
+    fm.date_shamsi !== '' &&
+    !samePersianDate(fm.date_shamsi, dates.persian)
+  ) {
     throw new Error('Existing date_shamsi differs from date; keeping existing value untouched.');
   }
   if (!fm.date) fm.date = dates.gregorian;
-  if (!fm.date_shamsi) fm.date_shamsi = dates.persian;
+  if (fm.date_shamsi !== dates.persian) fm.date_shamsi = dates.persian;
+}
+
+function normalizeAliases(aliases) {
+  if (aliases === undefined || aliases === null) return [];
+  if (typeof aliases === 'string') {
+    const trimmed = aliases.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (typeof aliases === 'number') {
+    if (Number.isFinite(aliases)) return [String(aliases)];
+    throw new Error('Property "aliases" has an unsupported structure.');
+  }
+  if (!Array.isArray(aliases)) {
+    throw new Error('Property "aliases" has an unsupported structure.');
+  }
+  const list = [];
+  for (const item of aliases) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed) list.push(trimmed);
+    } else if (typeof item === 'number' && Number.isFinite(item)) {
+      list.push(String(item));
+    } else {
+      throw new Error('Property "aliases" has an unsupported structure.');
+    }
+  }
+  return list;
 }
 
 function appendUniqueAlias(aliases, value) {
-  const list = Array.isArray(aliases)
-    ? aliases.filter(item => typeof item === 'string' && item.trim() !== '').map(item => item.trim())
-    : typeof aliases === 'string' && aliases.trim() !== ''
-      ? [aliases.trim()]
-      : [];
+  const list = normalizeAliases(aliases);
   if (value && !list.includes(value)) {
     list.push(value);
   }
@@ -185,27 +218,37 @@ class IVIUMDates extends Plugin {
     const original = frontmatter(await this.app.vault.read(file));
     const iso = noteDate(file, original, settings.folder);
     const dates = datePair(iso);
-    const hasShamsiAlias =
-      !addShamsiAlias ||
-      (Array.isArray(original.aliases) && original.aliases.includes(dates.persian));
+    const shouldAddAlias = addShamsiAlias || isDailyNote(file, settings.folder);
+    const targetAliases = appendUniqueAlias(original.aliases, shouldAddAlias ? dates.persian : null);
+    const aliasesNeedUpdate =
+      shouldAddAlias
+        ? !Array.isArray(original.aliases) ||
+          original.aliases.length !== targetAliases.length ||
+          original.aliases.some((item, idx) => item !== targetAliases[idx])
+        : original.aliases !== undefined &&
+          original.aliases !== null &&
+          (!Array.isArray(original.aliases) ||
+            original.aliases.length !== targetAliases.length ||
+            original.aliases.some((item, idx) => item !== targetAliases[idx]));
     if (
-      isoDateValue(original.date) === dates.gregorian &&
-      samePersianDate(original.date_shamsi, dates.persian) &&
-      hasShamsiAlias
+      original.date === dates.gregorian &&
+      original.date_shamsi === dates.persian &&
+      !aliasesNeedUpdate
     ) {
       return;
     }
     await this.app.fileManager.processFrontMatter(file, fm => {
       const current = noteDate(file, fm, settings.folder);
       if (current !== iso) throw new Error('Date changed concurrently; please run again.');
-      if (fm.date instanceof Date || !fm.date) fm.date = current;
-      if (!replaceMismatched || !fm.date) {
+      if (fm.date !== current) fm.date = current;
+      if (!replaceMismatched) {
         fillDates(fm, current);
-      } else if (!samePersianDate(fm.date_shamsi, dates.persian)) {
+      } else if (fm.date_shamsi !== dates.persian) {
         fm.date_shamsi = dates.persian;
       }
-      if (addShamsiAlias) {
-        fm.aliases = appendUniqueAlias(fm.aliases, dates.persian);
+      const nextAliases = appendUniqueAlias(fm.aliases, shouldAddAlias ? dates.persian : null);
+      if (shouldAddAlias || (fm.aliases !== undefined && fm.aliases !== null)) {
+        fm.aliases = nextAliases;
       }
     });
   }
@@ -300,4 +343,6 @@ IVIUMDates.noteDate = noteDate;
 IVIUMDates.samePersianDate = samePersianDate;
 IVIUMDates.fillDates = fillDates;
 IVIUMDates.vaultPath = vaultPath;
+IVIUMDates.isDailyNote = isDailyNote;
+IVIUMDates.appendUniqueAlias = appendUniqueAlias;
 module.exports = IVIUMDates;

@@ -2,7 +2,7 @@
   "schemaVersion": "0.1.0",
   "name": "OBSIVIUM Inbox",
   "behavior": "create",
-  "noteNameFormat": "{{title|safe_name}}",
+  "noteNameFormat": "{{title|trim|replace:(\"/C#/gi\":\"C Sharp\",\"/^CON *$/i\":\"_$&\",\"/^CON *[.]/i\":\"_$&\",\"/^PRN *$/i\":\"_$&\",\"/^PRN *[.]/i\":\"_$&\",\"/^AUX *$/i\":\"_$&\",\"/^AUX *[.]/i\":\"_$&\",\"/^NUL *$/i\":\"_$&\",\"/^NUL *[.]/i\":\"_$&\",\"/^COM[1-9¹²³] *$/i\":\"_$&\",\"/^COM[1-9¹²³] *[.]/i\":\"_$&\",\"/^LPT[1-9¹²³] *$/i\":\"_$&\",\"/^LPT[1-9¹²³] *[.]/i\":\"_$&\")|slice:0,60|safe_name}}",
   "path": "00 Inbox",
   "noteContentFormat": "{{content}}",
   "properties": [

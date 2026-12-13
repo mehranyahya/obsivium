@@ -4,6 +4,8 @@ const { Plugin, Notice, Platform, SuggestModal, Modal, TFile, MarkdownView, pars
 
 const LAST_PATH = 'obsivium.lastPath.v1';
 const INBOX = '00 Inbox';
+const DAILY_FOLDER = '10 Daily';
+const PDF_EXTRACTS_FOLDER = '50 Library/PDF Extracts';
 const SESSIONS_FOLDER = '30 Areas/University/Sessions';
 const DASHBOARDS = [
   '00 Home.md',
@@ -12,11 +14,19 @@ const DASHBOARDS = [
   '99 System/Dashboards/Knowledge.md',
   '99 System/Dashboards/Library.md',
 ];
-const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+const FRONTMATTER = /^---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/;
 const RLM = '\u200F';
 const LRM = '\u200E';
 const RLM_PREFIX_RE = /^(\s*(?:(?:>\s*)+)?(?:(?:#{1,6}\s+)|(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?))?)/;
 const EXERCISE_PREFIX_RE = /^EX\s*-\s*/i;
+const QUICK_CAPTURE_BASENAME_RE = /^\d{4}-\d{2}-\d{2}-\d{6}(?:-\d+)?$/;
+const RESERVED_WIN_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9\u00B9\u00B2\u00B3]|LPT[1-9\u00B9\u00B2\u00B3])(?:\s*(?:\.|$))/i;
+const MAX_FILENAME_BYTES = 180;
+const PROTECTED_TYPES = new Set(['daily', 'pdf-extract', 'hub', 'guide']);
+const HR_LINE_RE = /^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})\s*$/;
+const FENCE_LINE_RE = /^\s*(?:>\s*)*(`{3,}|~{3,})/;
+const MATH_LINE_RE = /^\s*(?:>\s*)*\$\$/;
+const isMarkdownFile = file => file instanceof TFile && file.extension === 'md';
 const RTL_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/g;
 const LTR_CHAR_RE = /[A-Za-z]/g;
 const READING_TARGET_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li';
@@ -177,13 +187,74 @@ function searchKey(value) {
     .toLowerCase();
 }
 
-function safeTitle(value) {
-  return String(value || '')
-    .replace(/[\\/:*?"<>|\[\]#^\r\n]/g, ' ')
+function utf8ByteLength(str) {
+  let bytes = 0;
+  for (const ch of String(str || '')) {
+    const cp = ch.codePointAt(0);
+    if (cp <= 0x7f) bytes += 1;
+    else if (cp <= 0x7ff) bytes += 2;
+    else if (cp <= 0xffff) bytes += 3;
+    else bytes += 4;
+  }
+  return bytes;
+}
+
+function truncateUtf8Bytes(str, maxBytes) {
+  if (maxBytes <= 0) return '';
+  let bytes = 0;
+  let out = '';
+  for (const ch of String(str || '')) {
+    const cp = ch.codePointAt(0);
+    const chBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
+function sanitizeTitleCore(value) {
+  let cleaned = String(value || '')
+    .replace(/C#/g, 'C Sharp')
+    .replace(/[\u200E\u200F]/g, '')
+    .replace(/[<>:"/\\|?*#^\[\]\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[. ]+$/g, '')
-    .slice(0, 120);
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  if (!cleaned || !cleaned.replace(/\u200C/g, '').trim()) return '';
+  if (RESERVED_WIN_NAME_RE.test(cleaned)) {
+    cleaned = `_${cleaned}`;
+  }
+  return cleaned;
+}
+
+function fitFilenameStem(rawStem, suffix = '', maxBytes = MAX_FILENAME_BYTES, guardReserved = true) {
+  const budget = Math.max(1, maxBytes - utf8ByteLength('.md') - utf8ByteLength(suffix));
+  let stem = String(rawStem || '').replace(/^[.\s]+|[.\s]+$/g, '');
+  stem = truncateUtf8Bytes(stem, budget).replace(/[.\s]+$/g, '');
+  if (!stem || !stem.replace(/\u200C/g, '').trim()) {
+    stem = truncateUtf8Bytes('Untitled', budget);
+  }
+  if (guardReserved && RESERVED_WIN_NAME_RE.test(stem)) {
+    stem = truncateUtf8Bytes(`_${stem}`, budget).replace(/[.\s]+$/g, '');
+  }
+  return stem;
+}
+
+function safeTitle(value) {
+  const core = sanitizeTitleCore(value);
+  return fitFilenameStem(core || 'Untitled', '', MAX_FILENAME_BYTES, true);
+}
+
+function toVaultWikilink(file) {
+  const cleanPath = normalizePath(file.path).replace(/\.md$/i, '');
+  return `[[${cleanPath}]]`;
+}
+
+function unescapeWikilinkPath(value) {
+  return String(value || '')
+    .replace(/\\([\[\]|#^])/g, '$1')
+    .replace(/\\/g, '/')
+    .trim();
 }
 
 function wikilinkTarget(value) {
@@ -210,36 +281,58 @@ function normalizeLinkCompare(target) {
   };
 }
 
-function toStringList(value) {
-  if (Array.isArray(value)) {
-    return value.filter(item => typeof item === 'string' && item.trim() !== '').map(item => item.trim());
+function normalizeStringList(value, fieldName = 'property', { strict = false } = {}) {
+  if (value === undefined || value === null) return [];
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? [trimmed] : [];
   }
-  if (typeof value === 'string' && value.trim() !== '') {
-    return [value.trim()];
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) return [String(value)];
+    if (strict) throw new Error(`Property "${fieldName}" has an unsupported structure.`);
+    return [];
   }
-  return [];
+  if (!Array.isArray(value)) {
+    if (strict) throw new Error(`Property "${fieldName}" has an unsupported structure.`);
+    return [];
+  }
+  const result = [];
+  for (const item of value) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed) result.push(trimmed);
+    } else if (typeof item === 'number' && Number.isFinite(item)) {
+      result.push(String(item));
+    } else if (strict) {
+      throw new Error(`Property "${fieldName}" has an unsupported structure.`);
+    }
+  }
+  return result;
 }
 
-function appendRelatedUnique(existing, additions) {
+function toStringList(value) {
+  return normalizeStringList(value, 'list', { strict: false });
+}
+
+function appendRelatedUnique(existing, additions, resolveFn = null, fromPath = '') {
   const result = toStringList(existing);
-  const seen = new Set(
-    result.map(entry => {
-      const target = wikilinkTarget(entry);
-      return target ? `link:${normalizeLinkCompare(target).full}` : `raw:${entry.toLowerCase()}`;
-    }),
-  );
-  const seenBasenames = new Set(
-    result.map(entry => wikilinkTarget(entry)).filter(Boolean).map(t => normalizeLinkCompare(t).basename),
-  );
+  const keyFor = entry => {
+    if (typeof resolveFn === 'function') {
+      const resolved = resolveFn(entry, fromPath);
+      if (resolved instanceof TFile) {
+        return `path:${normalizePath(resolved.path).toLowerCase()}`;
+      }
+    }
+    const target = wikilinkTarget(entry);
+    return target ? `link:${normalizeLinkCompare(target).full}` : `raw:${entry.toLowerCase()}`;
+  };
+  const seen = new Set(result.map(keyFor));
   for (const raw of additions) {
     if (typeof raw !== 'string' || !raw.trim()) continue;
     const trimmed = raw.trim();
-    const target = wikilinkTarget(trimmed);
-    const key = target ? `link:${normalizeLinkCompare(target).full}` : `raw:${trimmed.toLowerCase()}`;
-    const base = target ? normalizeLinkCompare(target).basename : '';
-    if (seen.has(key) || (base && seenBasenames.has(base))) continue;
+    const key = keyFor(trimmed);
+    if (seen.has(key)) continue;
     seen.add(key);
-    if (base) seenBasenames.add(base);
     result.push(trimmed);
   }
   return result;
@@ -286,6 +379,10 @@ function setNoticeMessage(notice, message) {
 }
 
 function toggleRlmOnLine(line) {
+  if (typeof line !== 'string' || !line.trim()) return line;
+  if (HR_LINE_RE.test(line) || FENCE_LINE_RE.test(line) || MATH_LINE_RE.test(line)) {
+    return line;
+  }
   const match = line.match(RLM_PREFIX_RE);
   const offset = match ? match[1].length : 0;
   if (line.charAt(offset) === RLM) {
@@ -316,7 +413,7 @@ function detectLineDirection(rawText) {
   const primary = stripNonProseTokens(stripped)
     .replace(/\[\[[^\]|]+\|([^\]]+)\]\]/g, '$1')
     .replace(/\[\[[^\]|]+\]\]/g, '')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
     .replace(/https?:\/\/\S+/g, '')
     .replace(/(^|\s)#[A-Za-z0-9_/-]+/g, '$1');
 
@@ -327,7 +424,7 @@ function detectLineDirection(rawText) {
     const fallback = stripNonProseTokens(stripped)
       .replace(/\[\[[^\]|]+\|([^\]]+)\]\]/g, '$1')
       .replace(/\[\[(?:[^\]|]*\/)?([^\]|/]+)\]\]/g, '$1')
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
       .replace(/https?:\/\/\S+/g, '')
       .replace(/(^|\s)#[A-Za-z0-9_/-]+/g, '$1');
     rtlCount = countMatches(fallback, RTL_CHAR_RE);
@@ -339,7 +436,7 @@ function detectLineDirection(rawText) {
   return null;
 }
 
-function computeLineDirections(lines) {
+function computeLineDirections(lines, targetIndices = null) {
   if (!Array.isArray(lines) || lines.length === 0) return [];
   const out = new Array(lines.length).fill(null);
   let start = 0;
@@ -370,7 +467,7 @@ function computeLineDirections(lines) {
     }
 
     if (inMath) {
-      const mathMatch = line.match(/^\s*(?:>\s*)*\$\$/);
+      const mathMatch = line.match(MATH_LINE_RE);
       if (mathMatch) {
         if (!line.slice(mathMatch[0].length).includes('$$')) {
           inMath = false;
@@ -381,7 +478,7 @@ function computeLineDirections(lines) {
       continue;
     }
 
-    const fenceOpen = line.match(/^\s*(?:>\s*)*(`{3,}|~{3,})/);
+    const fenceOpen = line.match(FENCE_LINE_RE);
     if (fenceOpen) {
       const char = fenceOpen[1][0];
       if (char !== '`' || !line.slice(fenceOpen[0].length).includes('`')) {
@@ -391,7 +488,7 @@ function computeLineDirections(lines) {
       }
     }
 
-    const mathOpen = line.match(/^\s*(?:>\s*)*\$\$/);
+    const mathOpen = line.match(MATH_LINE_RE);
     if (mathOpen) {
       if (!line.slice(mathOpen[0].length).includes('$$')) {
         inMath = true;
@@ -399,10 +496,14 @@ function computeLineDirections(lines) {
       continue;
     }
 
+    if (targetIndices && !targetIndices.has(i)) {
+      continue;
+    }
+
     if (
       /^\s*(?:>\s*)*\|/.test(line) ||
       /^\s*(?:>\s*)+\[![^\]]+\]/.test(line) ||
-      /^\s*(?:---|\*\*\*|___)\s*$/.test(line)
+      HR_LINE_RE.test(line)
     ) {
       continue;
     }
@@ -484,7 +585,7 @@ function collectReadingText(root, includeUnaliasedInternalLinks) {
       }
       if (node.classList?.contains('math')) return;
       if (tag === 'a') {
-        if (node.classList?.contains('external-link') || node.classList?.contains('tag')) return;
+        if (node.classList?.contains('tag')) return;
         if (
           node.classList?.contains('internal-link') &&
           !includeUnaliasedInternalLinks &&
@@ -530,6 +631,7 @@ function applyReadingAutoBidi(el) {
       node.classList?.add('ivium-bidi-ltr');
       node.classList?.remove('ivium-bidi-rtl');
     } else {
+      node.removeAttribute?.('dir');
       node.classList?.remove('ivium-bidi-rtl');
       node.classList?.remove('ivium-bidi-ltr');
     }
@@ -554,31 +656,31 @@ function createAutoBidiEditorExtension() {
       const doc = view?.state?.doc;
       if (!doc || !visibleRanges.length) return Decoration.none;
 
+      const visibleLines = new Set();
       let maxVisibleLine = 0;
       for (const range of visibleRanges) {
+        const startLine = doc.lineAt(range.from).number;
         const endLine = doc.lineAt(range.to).number;
         if (endLine > maxVisibleLine) maxVisibleLine = endLine;
+        for (let lineNo = startLine; lineNo <= endLine; lineNo++) {
+          visibleLines.add(lineNo - 1);
+        }
       }
-      if (maxVisibleLine === 0) return Decoration.none;
+      if (maxVisibleLine === 0 || visibleLines.size === 0) return Decoration.none;
 
       const lines = new Array(maxVisibleLine);
       for (let lineNo = 1; lineNo <= maxVisibleLine; lineNo++) {
         lines[lineNo - 1] = doc.line(lineNo).text;
       }
-      const directions = computeLineDirections(lines);
+      const directions = computeLineDirections(lines, visibleLines);
 
       const builder = new RangeSetBuilder();
-      let lastDecoratedLine = 0;
-      for (const range of visibleRanges) {
-        const startLine = doc.lineAt(range.from).number;
-        const endLine = doc.lineAt(range.to).number;
-        for (let lineNo = Math.max(startLine, lastDecoratedLine + 1); lineNo <= endLine; lineNo++) {
-          lastDecoratedLine = lineNo;
-          const dir = directions[lineNo - 1];
-          if (!dir) continue;
-          const line = doc.line(lineNo);
-          builder.add(line.from, line.from, dir === 'rtl' ? rtlLineDeco : ltrLineDeco);
-        }
+      const sortedVisibleLines = Array.from(visibleLines).sort((a, b) => a - b);
+      for (const idx of sortedVisibleLines) {
+        const dir = directions[idx];
+        if (!dir) continue;
+        const line = doc.line(idx + 1);
+        builder.add(line.from, line.from, dir === 'rtl' ? rtlLineDeco : ltrLineDeco);
       }
       return builder.finish();
     };
@@ -607,7 +709,7 @@ function createAutoBidiEditorExtension() {
 class Picker extends SuggestModal {
   constructor(app, items, label) {
     super(app);
-    this.items = items.map(item => ({ item, key: searchKey(item.label) }));
+    this.items = items.map(item => ({ item, key: searchKey(item.searchText ?? item.label) }));
     this.setPlaceholder(label);
     this.settled = false;
     this.result = new Promise(resolve => {
@@ -673,12 +775,12 @@ class TitleModal extends Modal {
     const createBtn = actions.createEl('button', { text: 'Create', cls: 'mod-cta' });
 
     const submit = () => {
-      const cleaned = safeTitle(input.value);
-      if (!cleaned) {
+      if (!sanitizeTitleCore(input.value)) {
         new Notice('Please enter a valid note title.');
         input.focus();
         return;
       }
+      const cleaned = safeTitle(input.value);
       this.settled = true;
       this.resolve(cleaned);
       this.close();
@@ -833,6 +935,87 @@ module.exports = class Capture extends Plugin {
     }
   }
 
+  collectRlmSkippedLines(editor, maxLine) {
+    const skipped = new Set();
+    const total = typeof editor.lineCount === 'function' ? editor.lineCount() : null;
+    const lineAt = n => {
+      if (n < 0 || (total !== null && n >= total)) return undefined;
+      return editor.getLine(n);
+    };
+
+    let start = 0;
+    const first = lineAt(0);
+    if (typeof first === 'string' && /^---\s*$/.test(first)) {
+      for (let j = 1; ; j++) {
+        const line = lineAt(j);
+        if (typeof line !== 'string') break;
+        if (/^(?:---|\.\.\.)\s*$/.test(line)) {
+          for (let k = 0; k <= j; k++) skipped.add(k);
+          start = j + 1;
+          break;
+        }
+      }
+    }
+
+    let fenceChar = '';
+    let fenceLen = 0;
+    let inMath = false;
+
+    for (let i = start; i <= maxLine; i++) {
+      const line = lineAt(i);
+      if (typeof line !== 'string') break;
+
+      if (fenceChar) {
+        skipped.add(i);
+        const closeMatch = line.match(/^\s*(?:>\s*)*(`{3,}|~{3,})\s*$/);
+        if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+          fenceChar = '';
+          fenceLen = 0;
+        }
+        continue;
+      }
+
+      if (inMath) {
+        skipped.add(i);
+        const mathMatch = line.match(MATH_LINE_RE);
+        if (mathMatch) {
+          if (!line.slice(mathMatch[0].length).includes('$$')) {
+            inMath = false;
+          }
+        } else if (line.includes('$$')) {
+          inMath = false;
+        }
+        continue;
+      }
+
+      const fenceOpen = line.match(FENCE_LINE_RE);
+      if (fenceOpen) {
+        const char = fenceOpen[1][0];
+        if (char !== '`' || !line.slice(fenceOpen[0].length).includes('`')) {
+          skipped.add(i);
+          fenceChar = char;
+          fenceLen = fenceOpen[1].length;
+          continue;
+        }
+      }
+
+      const mathOpen = line.match(MATH_LINE_RE);
+      if (mathOpen) {
+        skipped.add(i);
+        if (!line.slice(mathOpen[0].length).includes('$$')) {
+          inMath = true;
+        }
+        continue;
+      }
+
+      if (!line.trim() || HR_LINE_RE.test(line)) {
+        skipped.add(i);
+      }
+    }
+
+    return skipped;
+  }
+
   toggleRlm(editor) {
     if (!editor) return false;
     const from = editor.getCursor('from');
@@ -841,7 +1024,9 @@ module.exports = class Capture extends Plugin {
     if (to.line > from.line && to.ch === 0) {
       endLine = to.line - 1;
     }
+    const skipped = this.collectRlmSkippedLines(editor, endLine);
     for (let lineNo = from.line; lineNo <= endLine; lineNo++) {
+      if (skipped.has(lineNo)) continue;
       const line = editor.getLine(lineNo);
       const updated = toggleRlmOnLine(line);
       if (updated !== line) {
@@ -893,7 +1078,7 @@ module.exports = class Capture extends Plugin {
 
   remember(file) {
     if (
-      !(file instanceof TFile) ||
+      !isMarkdownFile(file) ||
       isSystemOrDashboard(file) ||
       file.path.startsWith(`${INBOX}/`) ||
       this.lastPath() === file.path
@@ -914,6 +1099,7 @@ module.exports = class Capture extends Plugin {
   }
 
   renameLastPath(file, oldPath) {
+    if (file instanceof TFile && !isMarkdownFile(file)) return;
     const path = this.lastPath();
     if (path === oldPath) {
       this.storeLastPath(file.path);
@@ -925,7 +1111,7 @@ module.exports = class Capture extends Plugin {
   async resume() {
     const path = this.lastPath();
     const file = path && this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) {
+    if (!isMarkdownFile(file)) {
       new Notice('No recent work note is recorded yet; open a note first.');
       return null;
     }
@@ -936,7 +1122,7 @@ module.exports = class Capture extends Plugin {
   async properties(path) {
     const { vault, workspace } = this.app;
     const file = path && vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) throw new Error('Open a note first.');
+    if (!isMarkdownFile(file)) throw new Error('Open a Markdown note first.');
     if (workspace.getActiveFile()?.path !== file.path) await this.mainLeaf().openFile(file);
     const leaf = workspace.getLeavesOfType('file-properties')[0] || workspace.getRightLeaf(false);
     if (!leaf) throw new Error('Right sidebar is unavailable; open Properties manually.');
@@ -948,36 +1134,51 @@ module.exports = class Capture extends Plugin {
   }
 
   fm(file) {
-    return file ? this.app.metadataCache.getFileCache(file)?.frontmatter || {} : {};
+    return isMarkdownFile(file) ? this.app.metadataCache.getFileCache(file)?.frontmatter || {} : {};
   }
 
   async readProperties(file) {
-    if (!(file instanceof TFile)) return {};
-    const indexed = this.app.metadataCache.getFileCache(file);
-    if (indexed?.frontmatter) return indexed.frontmatter;
+    if (!isMarkdownFile(file)) return {};
     try {
-      const header = (await this.app.vault.read(file)).match(FRONTMATTER);
-      return header ? parseYaml(header[1]) || {} : {};
+      const text = await this.app.vault.read(file);
+      const header = text.replace(/^\uFEFF/, '').match(FRONTMATTER);
+      return header ? parseYaml(header[1] || '') || {} : {};
     } catch {
-      return {};
+      return this.app.metadataCache.getFileCache(file)?.frontmatter || {};
     }
+  }
+
+  resolveVaultFile(linkText, fromPath = '') {
+    const clean = unescapeWikilinkPath(linkText);
+    if (!clean) return null;
+    const direct = this.app.metadataCache?.getFirstLinkpathDest?.(clean, fromPath);
+    if (direct instanceof TFile) return direct;
+    const byPath = this.app.vault.getAbstractFileByPath(normalizePath(clean));
+    return byPath instanceof TFile ? byPath : null;
   }
 
   resolveLinkFile(value, fromPath = '') {
     const target = wikilinkTarget(value);
     if (!target) return null;
-    const direct = this.app.metadataCache?.getFirstLinkpathDest?.(target, fromPath);
-    if (direct instanceof TFile) return direct;
-    const normalized = target.replace(/\\/g, '/');
-    const candidate = normalized.endsWith('.md') ? normalized : `${normalized}.md`;
-    const byPath = this.app.vault.getAbstractFileByPath(candidate);
-    if (byPath instanceof TFile) return byPath;
-    const baseLower = normalizeLinkCompare(target).basename;
-    return (
-      this.app.vault
-        .getMarkdownFiles()
-        .find(f => f.basename.toLowerCase() === baseLower) || null
-    );
+    const clean = normalizePath(unescapeWikilinkPath(target));
+    const noExt = clean.replace(/\.md$/i, '');
+    const hasPath = noExt.includes('/');
+    const mdFiles = this.app.vault.getMarkdownFiles();
+
+    if (hasPath) {
+      const candidate = clean.toLowerCase().endsWith('.md') ? clean : `${clean}.md`;
+      const byPath = this.app.vault.getAbstractFileByPath(candidate);
+      if (isMarkdownFile(byPath)) return byPath;
+      const lowerNoExt = noExt.toLowerCase();
+      const matches = mdFiles.filter(
+        f => normalizePath(f.path).replace(/\.md$/i, '').toLowerCase() === lowerNoExt,
+      );
+      return matches.length === 1 ? matches[0] : null;
+    }
+
+    const baseLower = noExt.toLowerCase();
+    const matches = mdFiles.filter(f => f.basename.toLowerCase() === baseLower);
+    return matches.length === 1 ? matches[0] : null;
   }
 
   linksMatchCourse(linkValue, courseFile, fromPath = '') {
@@ -988,26 +1189,50 @@ module.exports = class Capture extends Plugin {
     }
     const rawTarget = wikilinkTarget(linkValue);
     if (!rawTarget) return false;
-    const norm = normalizeLinkCompare(rawTarget);
-    const courseNoExt = courseFile.path.replace(/\.md$/i, '').toLowerCase();
-    return norm.full === courseNoExt || norm.basename === courseFile.basename.toLowerCase();
+    const norm = normalizeLinkCompare(unescapeWikilinkPath(rawTarget));
+    const courseNoExt = normalizePath(courseFile.path).replace(/\.md$/i, '').toLowerCase();
+    return norm.full === courseNoExt;
   }
 
-  async nextSessionNumber(courseFile) {
-    if (!(courseFile instanceof TFile)) return 1;
+  parsePositiveSessionNo(rawValue) {
+    const num =
+      typeof rawValue === 'string'
+        ? Number(digits(rawValue).trim())
+        : rawValue;
+    return typeof num === 'number' && Number.isInteger(num) && num > 0 ? num : null;
+  }
+
+  async nextSessionNumber(courseFile, excludePath = '') {
+    if (!isMarkdownFile(courseFile)) return 1;
     let maxNo = 0;
     for (const file of this.app.vault.getMarkdownFiles()) {
       if (!file.path.startsWith(`${SESSIONS_FOLDER}/`)) continue;
+      if (excludePath && file.path === excludePath) continue;
       const props = await this.readProperties(file);
       if (props.type !== 'session') continue;
       const courses = toStringList(props.course);
       if (!courses.some(entry => this.linksMatchCourse(entry, courseFile, file.path))) continue;
-      const num = typeof props.session_no === 'string' ? Number(digits(props.session_no).trim()) : props.session_no;
-      if (typeof num === 'number' && Number.isFinite(num) && num > 0) {
-        maxNo = Math.max(maxNo, Math.floor(num));
+      const num = this.parsePositiveSessionNo(props.session_no);
+      if (num !== null) {
+        maxNo = Math.max(maxNo, num);
       }
     }
     return maxNo + 1;
+  }
+
+  async hasOtherSessionWithNumber(courseFile, targetNo, excludePath = '') {
+    if (!isMarkdownFile(courseFile) || targetNo === null) return false;
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      if (!file.path.startsWith(`${SESSIONS_FOLDER}/`)) continue;
+      if (excludePath && file.path === excludePath) continue;
+      const props = await this.readProperties(file);
+      if (props.type !== 'session') continue;
+      const courses = toStringList(props.course);
+      if (!courses.some(entry => this.linksMatchCourse(entry, courseFile, file.path))) continue;
+      const num = this.parsePositiveSessionNo(props.session_no);
+      if (num === targetNo) return true;
+    }
+    return false;
   }
 
   async choose(items, label) {
@@ -1066,11 +1291,14 @@ module.exports = class Capture extends Plugin {
     }
   }
 
-  async uniqueNotePath(folder, baseTitle, currentPath = '') {
+  async uniqueNotePath(folder, baseTitle, currentPath = '', { sanitize = true } = {}) {
     const cleanFolder = folder ? normalizePath(folder) : '';
-    const cleanTitle = safeTitle(baseTitle) || 'Untitled';
+    const baseStem = sanitize ? safeTitle(baseTitle) : String(baseTitle || '').trim() || 'Untitled';
+    const guardReserved = sanitize || RESERVED_WIN_NAME_RE.test(baseStem);
     for (let n = 1; Number.isSafeInteger(n); n++) {
-      const name = n === 1 ? `${cleanTitle}.md` : `${cleanTitle} ${n}.md`;
+      const suffix = n === 1 ? '' : ` ${n}`;
+      const stem = fitFilenameStem(baseStem, suffix, MAX_FILENAME_BYTES, guardReserved);
+      const name = `${stem}${suffix}.md`;
       const target = normalizePath(cleanFolder ? `${cleanFolder}/${name}` : name);
       if (target === currentPath) return target;
       if (!(await this.pathExists(target))) return target;
@@ -1078,10 +1306,159 @@ module.exports = class Capture extends Plugin {
     throw new Error('Could not find a unique filename at destination.');
   }
 
+  enqueueCreation(fn) {
+    const pending = this.creationQueue.then(fn);
+    this.creationQueue = pending.catch(() => {});
+    return pending;
+  }
+
+  async listCourses() {
+    const courses = [];
+    const coursePrefix = `${K.course.folder}/`;
+    for (const f of this.app.vault.getMarkdownFiles()) {
+      if (!f.path.startsWith(coursePrefix)) continue;
+      const p = await this.readProperties(f);
+      if (p.type === 'course') {
+        courses.push({ file: f, props: p });
+      }
+    }
+    courses.sort((a, b) => a.file.basename.localeCompare(b.file.basename, 'en'));
+    return courses;
+  }
+
+  async pickCourse() {
+    const courses = await this.listCourses();
+    if (!courses.length) {
+      new Notice('No courses found in 30 Areas/University/Courses; create a course first.');
+      return null;
+    }
+    const items = courses.map(({ file, props }) => {
+      const aliases = toStringList(props.aliases);
+      return {
+        value: file,
+        label: file.basename,
+        searchText: [file.basename, ...aliases].join(' '),
+      };
+    });
+    const chosen = await this.choose(items, 'Select a course for this session');
+    return isMarkdownFile(chosen) ? chosen : null;
+  }
+
+  async resolveCourseFromProperty(rawCourse, fromPath = '') {
+    const coursePrefix = `${K.course.folder}/`;
+    for (const entry of toStringList(rawCourse)) {
+      const target = this.resolveLinkFile(entry, fromPath);
+      if (!isMarkdownFile(target) || !target.path.startsWith(coursePrefix)) continue;
+      const props = await this.readProperties(target);
+      if (props.type === 'course') return target;
+    }
+    return null;
+  }
+
+  async validateCourseFile(courseFile) {
+    if (!isMarkdownFile(courseFile) || !courseFile.path.startsWith(`${K.course.folder}/`)) {
+      throw new Error('Selected course is invalid.');
+    }
+    if (!(await this.pathExists(courseFile.path))) {
+      throw new Error(`Course not found: ${courseFile.path}`);
+    }
+    const props = await this.readProperties(courseFile);
+    if (props.type !== 'course') {
+      throw new Error(`Note is no longer a course: ${courseFile.path}`);
+    }
+    return courseFile;
+  }
+
+  extractPdfCitationFromActiveEditor(host, hostProps) {
+    const { workspace } = this.app;
+    let view = workspace.getActiveViewOfType?.(MarkdownView);
+    if (!(view instanceof MarkdownView) || view.file?.path !== host.path) {
+      view = null;
+      for (const leaf of workspace.getLeavesOfType?.('markdown') || []) {
+        if (leaf?.view instanceof MarkdownView && leaf.view.file?.path === host.path) {
+          view = leaf.view;
+          break;
+        }
+      }
+    }
+    if (!view) return '';
+    if (typeof view.getMode === 'function' && view.getMode() !== 'source') return '';
+    if (view.getState?.()?.mode === 'preview') return '';
+    const editor = view.editor;
+    if (!editor || typeof editor.getCursor !== 'function' || typeof editor.getLine !== 'function') {
+      return '';
+    }
+
+    const cursor = editor.getCursor();
+    const cursorLine = cursor?.line;
+    if (typeof cursorLine !== 'number' || cursorLine < 0) return '';
+
+    const sourcePdfRaw = typeof hostProps?.source_pdf === 'string' ? hostProps.source_pdf.trim() : '';
+    if (!sourcePdfRaw.startsWith('[[') || !sourcePdfRaw.endsWith(']]')) return '';
+    const sourceInner = sourcePdfRaw.slice(2, -2).trim();
+    const extractTargetBeforeMeta = rawInner => {
+      let escaped = false;
+      for (let i = 0; i < rawInner.length; i++) {
+        const ch = rawInner[i];
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (ch === '\\') {
+          escaped = true;
+          continue;
+        }
+        if (ch === '|' || ch === '#') return rawInner.slice(0, i);
+      }
+      return rawInner;
+    };
+    const expectedPdfTarget = unescapeWikilinkPath(extractTargetBeforeMeta(sourceInner));
+    if (!expectedPdfTarget) return '';
+    const expectedPdfFile = this.resolveVaultFile(expectedPdfTarget, host.path);
+
+    for (let lineNo = cursorLine; lineNo >= 0; lineNo--) {
+      const line = editor.getLine(lineNo);
+      if (typeof line !== 'string') continue;
+      if (!/^##\s/.test(line)) continue;
+
+      const headingMatch = line.match(/^##\s+\[\[(((?:\\.|[^\]])+))\]\]\s*$/);
+      if (!headingMatch) return '';
+      const inner = headingMatch[1];
+
+      const pipeMatch = inner.match(/^((?:\\.|[^|])*)\|([\s\S]*)$/);
+      if (!pipeMatch) return '';
+      const linkPart = pipeMatch[1];
+      const label = pipeMatch[2];
+
+      const pageMatch = linkPart.match(/^([\s\S]*)#page=(\d+)$/);
+      if (!pageMatch) return '';
+      if (pageMatch[1].endsWith('\\')) return '';
+
+      if (
+        /(?:صفحات|pages?|pp\.?)\s*[\d۰-۹٠-٩]+\s*(?:تا|-|–|—|to)\s*[\d۰-۹٠-٩]+/i.test(label) ||
+        /^\s*[\d۰-۹٠-٩]+\s*[-–—]\s*[\d۰-۹٠-٩]+\s*$/.test(label)
+      ) {
+        return '';
+      }
+
+      const headingPdfPath = unescapeWikilinkPath(pageMatch[1]);
+      if (!headingPdfPath) return '';
+      const headingPdfFile = this.resolveVaultFile(headingPdfPath, host.path);
+      const exactMatch = headingPdfPath.toLowerCase() === expectedPdfTarget.toLowerCase();
+      const resolvedMatch = Boolean(
+        headingPdfFile && expectedPdfFile && headingPdfFile.path === expectedPdfFile.path,
+      );
+      if (!exactMatch && !resolvedMatch) return '';
+
+      return `[[${inner}]]`;
+    }
+    return '';
+  }
+
   async resolveHostContext(kind, sourcePath) {
     const { vault } = this.app;
     let host = sourcePath ? vault.getAbstractFileByPath(sourcePath) : null;
-    if (!(host instanceof TFile) || isSystemOrDashboard(host) || host.path.startsWith(`${INBOX}/`)) {
+    if (!isMarkdownFile(host) || isSystemOrDashboard(host) || host.path.startsWith(`${INBOX}/`)) {
       host = null;
     }
     let hostProps = host ? await this.readProperties(host) : {};
@@ -1092,27 +1469,53 @@ module.exports = class Capture extends Plugin {
 
     let courseFile = null;
     if (kind === 'session') {
-      if (host && hostProps.type === 'course') {
+      if (host && hostProps.type === 'course' && host.path.startsWith(`${K.course.folder}/`)) {
         courseFile = host;
       } else {
-        const courses = [];
-        for (const f of vault.getMarkdownFiles()) {
-          if (isSystemOrDashboard(f) || f.path.startsWith(`${INBOX}/`)) continue;
-          const p = await this.readProperties(f);
-          if (p.type === 'course') courses.push(f);
-        }
-        courses.sort((a, b) => a.basename.localeCompare(b.basename, 'en'));
-        if (courses.length > 0) {
-          courseFile = await this.choose(
-            courses.map(c => ({ value: c, label: c.basename })),
-            'Select a course for this session',
-          );
-          if (!courseFile) return null;
+        courseFile = await this.pickCourse();
+        if (!courseFile) return null;
+      }
+    }
+
+    let pdfCitation = '';
+    if (kind === 'knowledge' && host && hostProps.type === 'pdf-extract') {
+      pdfCitation = this.extractPdfCitationFromActiveEditor(host, hostProps);
+    }
+
+    const hostRelatedLinks = [];
+    if (host && kind !== 'session' && kind !== 'course') {
+      const hostType = hostProps.type;
+      if (kind === 'project' && hostType === 'area') {
+        hostRelatedLinks.push(toVaultWikilink(host));
+      } else if (['knowledge', 'exercise', 'source'].includes(kind)) {
+        if (['course', 'project', 'area', 'topic'].includes(hostType)) {
+          hostRelatedLinks.push(toVaultWikilink(host));
+        } else if (hostType === 'session' && ['knowledge', 'exercise'].includes(kind)) {
+          hostRelatedLinks.push(toVaultWikilink(host));
+          const sessionCourse = await this.resolveCourseFromProperty(hostProps.course, host.path);
+          if (sessionCourse) {
+            hostRelatedLinks.push(toVaultWikilink(sessionCourse));
+          }
+        } else if (hostType === 'exercise' && kind === 'knowledge') {
+          hostRelatedLinks.push(toVaultWikilink(host));
+          const coursesToAdd = [];
+          const sessionsToAdd = [];
+          for (const entry of toStringList(hostProps.related)) {
+            const target = this.resolveLinkFile(entry, host.path);
+            if (!isMarkdownFile(target)) continue;
+            const targetProps = await this.readProperties(target);
+            if (targetProps.type === 'course') {
+              coursesToAdd.push(toVaultWikilink(target));
+            } else if (targetProps.type === 'session') {
+              sessionsToAdd.push(toVaultWikilink(target));
+            }
+          }
+          hostRelatedLinks.push(...coursesToAdd, ...sessionsToAdd);
         }
       }
     }
 
-    return { host, hostProps, courseFile };
+    return { host, hostProps, courseFile, pdfCitation, hostRelatedLinks };
   }
 
   async openForWriting(file, line = -1) {
@@ -1141,16 +1544,13 @@ module.exports = class Capture extends Plugin {
       if (!ctx) return null;
 
       let initialValue = '';
-      let sessionNo = 1;
+      let defaultSessionTitle = '';
       if (kind === 'course' && ctx.host && ctx.hostProps.type === 'term') {
         initialValue = `${ctx.host.basename} - `;
       } else if (kind === 'session') {
-        if (ctx.courseFile) {
-          sessionNo = await this.nextSessionNumber(ctx.courseFile);
-          initialValue = `${ctx.courseFile.basename} - Session ${pad2(sessionNo)}`;
-        } else {
-          initialValue = 'Session 01';
-        }
+        const suggestedNo = await this.nextSessionNumber(ctx.courseFile);
+        defaultSessionTitle = `${ctx.courseFile.basename} - Session ${pad2(suggestedNo)}`;
+        initialValue = defaultSessionTitle;
       }
 
       const enteredTitle = await this.promptTitle({
@@ -1160,16 +1560,26 @@ module.exports = class Capture extends Plugin {
       });
       if (!enteredTitle) return null;
 
-      const finalTitle =
-        kind === 'exercise' && !EXERCISE_PREFIX_RE.test(enteredTitle)
-          ? `EX - ${enteredTitle}`
-          : enteredTitle;
+      const isDefaultSessionTitle =
+        kind === 'session' && enteredTitle === safeTitle(defaultSessionTitle);
 
-      const pending = this.creationQueue.then(() =>
-        this.createNote(kind, finalTitle, { ...ctx, sessionNo }),
-      );
-      this.creationQueue = pending.catch(() => {});
-      return await pending;
+      return await this.enqueueCreation(async () => {
+        let sessionNo = 1;
+        let finalTitle =
+          kind === 'exercise' && !EXERCISE_PREFIX_RE.test(enteredTitle)
+            ? `EX - ${enteredTitle}`
+            : enteredTitle;
+
+        if (kind === 'session') {
+          await this.validateCourseFile(ctx.courseFile);
+          sessionNo = await this.nextSessionNumber(ctx.courseFile);
+          if (isDefaultSessionTitle) {
+            finalTitle = safeTitle(`${ctx.courseFile.basename} - Session ${pad2(sessionNo)}`);
+          }
+        }
+
+        return this.createNote(kind, finalTitle, { ...ctx, sessionNo });
+      });
     } catch (error) {
       new Notice(`Creation failed: ${error?.message || String(error)}`);
       return null;
@@ -1185,9 +1595,17 @@ module.exports = class Capture extends Plugin {
     await this.ensureFolder(spec.folder);
     const targetPath = await this.uniqueNotePath(spec.folder, title);
     const basename = targetPath.split('/').pop().replace(/\.md$/i, '');
-    const cleanBody = templateBody.replaceAll('{{title}}', basename).replace(/^\r?\n/, '');
+    let cleanBody = templateBody.replaceAll('{{title}}', basename).replace(/^\r?\n/, '');
+    if (kind === 'knowledge' && ctx.pdfCitation) {
+      if (/^## Notes\b[^\r\n]*$/m.test(cleanBody)) {
+        cleanBody = cleanBody.replace(/^(## Notes\b[^\r\n]*)/m, `$1\n\nSource: ${ctx.pdfCitation}\n`);
+      } else {
+        cleanBody = cleanBody.replace(/\s+$/, '') + `\n\n## Notes\n\nSource: ${ctx.pdfCitation}\n`;
+      }
+    }
 
     const file = await this.app.vault.create(targetPath, cleanBody);
+    const resolveFn = (entry, fromPath) => this.resolveLinkFile(entry, fromPath);
 
     await this.app.fileManager.processFrontMatter(file, fm => {
       for (const [key, val] of Object.entries(templateProps)) {
@@ -1201,21 +1619,14 @@ module.exports = class Capture extends Plugin {
 
       normalizeStatus(fm, kind, templateProps);
       if (kind === 'course' && ctx.host && ctx.hostProps.type === 'term') {
-        fm.term = `[[${ctx.host.basename}]]`;
-      }
-      if (kind === 'project' && ctx.host && ctx.hostProps.type === 'area') {
-        fm.related = appendRelatedUnique(fm.related, [`[[${ctx.host.basename}]]`]);
+        fm.term = toVaultWikilink(ctx.host);
       }
       if (kind === 'session') {
-        if (ctx.courseFile) fm.course = `[[${ctx.courseFile.basename}]]`;
+        if (ctx.courseFile) fm.course = toVaultWikilink(ctx.courseFile);
         fm.session_no = ctx.sessionNo;
       }
-      if (
-        ['knowledge', 'exercise', 'source'].includes(kind) &&
-        ctx.host &&
-        ['course', 'project', 'area', 'topic'].includes(ctx.hostProps.type)
-      ) {
-        fm.related = appendRelatedUnique(fm.related, [`[[${ctx.host.basename}]]`]);
+      if (Array.isArray(ctx.hostRelatedLinks) && ctx.hostRelatedLinks.length > 0) {
+        fm.related = appendRelatedUnique(fm.related, ctx.hostRelatedLinks, resolveFn, file.path);
       }
     });
 
@@ -1296,12 +1707,73 @@ module.exports = class Capture extends Plugin {
     return `${base}\n\n${partsToAppend.join('\n\n')}\n`;
   }
 
-  async expand(file) {
-    if (!(file instanceof TFile) || file.extension !== 'md') {
-      throw new Error('Open a Markdown note first.');
+  isProtectedExpandPath(path) {
+    const clean = normalizePath(path || '');
+    return (
+      clean === '00 Home.md' ||
+      clean.startsWith('99 System/') ||
+      clean.startsWith(`${DAILY_FOLDER}/`) ||
+      clean.startsWith(`${PDF_EXTRACTS_FOLDER}/`)
+    );
+  }
+
+  parseExpandNoteContent(text) {
+    const clean = String(text || '').replace(/^\uFEFF/, '');
+    if (/^---[ \t]*(?:\r?\n|$)/.test(clean)) {
+      const header = clean.match(FRONTMATTER);
+      if (!header) {
+        return { ok: false, error: 'Note frontmatter YAML is invalid or unclosed.' };
+      }
+      let parsed;
+      try {
+        parsed = parseYaml(header[1] || '');
+      } catch {
+        return { ok: false, error: 'Note frontmatter YAML is invalid.' };
+      }
+      if (parsed != null && (typeof parsed !== 'object' || Array.isArray(parsed))) {
+        return { ok: false, error: 'Note frontmatter YAML must be a key-value mapping.' };
+      }
+      return {
+        ok: true,
+        props: parsed || {},
+        body: clean.slice(header[0].length),
+      };
     }
-    if (isSystemOrDashboard(file)) {
-      new Notice('Home and system files cannot be expanded.');
+    return { ok: true, props: {}, body: clean };
+  }
+
+  validateExpandDate(rawDate) {
+    if (
+      rawDate === undefined ||
+      rawDate === null ||
+      (typeof rawDate === 'string' && rawDate.trim() === '')
+    ) {
+      return { ok: true, missing: true, iso: '' };
+    }
+    const iso = isoDateValue(rawDate);
+    if (!iso) {
+      return { ok: false, error: 'Invalid "date" property; expected YYYY-MM-DD.' };
+    }
+    return { ok: true, missing: false, iso };
+  }
+
+  extractH1Stem(body) {
+    for (const line of String(body || '').split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const match = line.match(/^#\s+(.+)$/);
+      if (!match) return '';
+      return sanitizeTitleCore(match[1]);
+    }
+    return '';
+  }
+
+  async expand(file) {
+    if (!isMarkdownFile(file)) {
+      new Notice('Open a Markdown note first.');
+      return null;
+    }
+    if (this.isProtectedExpandPath(file.path) || isSystemOrDashboard(file)) {
+      new Notice('Home, daily, extracted PDF, and system files cannot be expanded.');
       return null;
     }
     if (this.expandingFiles.has(file)) {
@@ -1310,9 +1782,50 @@ module.exports = class Capture extends Plugin {
     }
     this.expandingFiles.add(file);
     try {
-      const inInbox = file.path.startsWith(`${INBOX}/`);
-      const currentProps = await this.readProperties(file);
-      let kind = resolveKind(currentProps.type);
+      const snapshotPath = file.path;
+      const inInbox = snapshotPath.startsWith(`${INBOX}/`);
+      const liveText = await this.app.vault.read(file);
+      const parsed = this.parseExpandNoteContent(liveText);
+      if (!parsed.ok) {
+        new Notice(parsed.error);
+        return null;
+      }
+
+      const rawType = parsed.props.type;
+      let snapshotTypeNorm = '';
+      if (rawType !== undefined && rawType !== null && String(rawType).trim() !== '') {
+        if (typeof rawType !== 'string') {
+          new Notice('Note has an unsupported type.');
+          return null;
+        }
+        snapshotTypeNorm = rawType.trim().toLowerCase();
+        if (PROTECTED_TYPES.has(snapshotTypeNorm)) {
+          new Notice(`Notes of type "${snapshotTypeNorm}" cannot be expanded.`);
+          return null;
+        }
+        if (!resolveKind(snapshotTypeNorm)) {
+          new Notice(`Unknown note type "${rawType.trim()}".`);
+          return null;
+        }
+      }
+
+      const snapshotDateCheck = this.validateExpandDate(parsed.props.date);
+      if (!snapshotDateCheck.ok) {
+        new Notice(snapshotDateCheck.error);
+        return null;
+      }
+
+      try {
+        normalizeStringList(parsed.props.aliases, 'aliases', { strict: true });
+        normalizeStringList(parsed.props.related, 'related', { strict: true });
+      } catch (listErr) {
+        new Notice(listErr.message);
+        return null;
+      }
+
+      const existingKind = resolveKind(snapshotTypeNorm);
+      const hadValidType = Boolean(existingKind);
+      let kind = existingKind;
 
       if (inInbox || !kind) {
         const choices = Object.entries(K).map(([value, spec]) => ({
@@ -1323,66 +1836,190 @@ module.exports = class Capture extends Plugin {
         if (!kind) return null;
       }
 
+      let courseFile = null;
+      let snapshotCourseKey = '';
+      if (kind === 'session') {
+        courseFile = await this.resolveCourseFromProperty(parsed.props.course, snapshotPath);
+        if (courseFile) {
+          snapshotCourseKey = courseFile.path;
+        } else {
+          courseFile = await this.pickCourse();
+          if (!courseFile) return null;
+        }
+      }
+
       const spec = K[kind];
       const { props: templateProps, body: templateBody } = await this.loadTemplate(kind);
-      const today = localDate();
 
-      await this.app.fileManager.processFrontMatter(file, fm => {
-        const existingDate = isoDateValue(fm.date);
-        const effectiveDate = existingDate || today;
-        const computedShamsi = gregorianToJalali(effectiveDate);
+      const executeExpand = async () => {
+        if (
+          file.path !== snapshotPath ||
+          this.isProtectedExpandPath(file.path) ||
+          isSystemOrDashboard(file)
+        ) {
+          throw new Error('Note was moved or became protected concurrently; please run Expand Note again.');
+        }
 
-        for (const [key, defVal] of Object.entries(templateProps)) {
-          if (isEmptyProp(fm[key])) {
-            fm[key] = cloneDefault(defVal);
+        const preWriteText = await this.app.vault.read(file);
+        const preWriteParsed = this.parseExpandNoteContent(preWriteText);
+        if (!preWriteParsed.ok) {
+          throw new Error(preWriteParsed.error);
+        }
+
+        let sessionNo = 1;
+        if (kind === 'session') {
+          await this.validateCourseFile(courseFile);
+          const preCourse = await this.resolveCourseFromProperty(preWriteParsed.props.course, file.path);
+          if (snapshotCourseKey) {
+            if (!preCourse || preCourse.path !== snapshotCourseKey) {
+              throw new Error('Course property changed concurrently; please run Expand Note again.');
+            }
+          } else if (preCourse && preCourse.path !== courseFile.path) {
+            throw new Error('Course property changed concurrently; please run Expand Note again.');
+          }
+
+          const existingNo = this.parsePositiveSessionNo(preWriteParsed.props.session_no);
+          if (preCourse && preCourse.path === courseFile.path && existingNo !== null) {
+            const taken = await this.hasOtherSessionWithNumber(courseFile, existingNo, file.path);
+            sessionNo = taken ? await this.nextSessionNumber(courseFile, file.path) : existingNo;
+          } else {
+            sessionNo = await this.nextSessionNumber(courseFile, file.path);
           }
         }
 
-        fm.type = spec.type;
-        fm.date = effectiveDate;
-        if (isEmptyProp(fm.date_shamsi)) {
-          fm.date_shamsi = computedShamsi;
+        const isQuickCapture = inInbox && QUICK_CAPTURE_BASENAME_RE.test(file.basename);
+        const h1Derived = isQuickCapture ? this.extractH1Stem(preWriteParsed.body) : '';
+        const derivedFromH1 = Boolean(h1Derived);
+        let targetBasename = h1Derived || file.basename;
+        if (kind === 'exercise' && !EXERCISE_PREFIX_RE.test(targetBasename)) {
+          targetBasename = `EX - ${targetBasename}`;
         }
-        if (Object.hasOwn(templateProps, 'aliases') || !isEmptyProp(fm.aliases)) {
-          fm.aliases = toStringList(fm.aliases);
+
+        const today = localDate();
+        await this.app.fileManager.processFrontMatter(file, fm => {
+          if (
+            file.path !== snapshotPath ||
+            this.isProtectedExpandPath(file.path) ||
+            isSystemOrDashboard(file)
+          ) {
+            throw new Error('Note was moved or became protected concurrently; please run Expand Note again.');
+          }
+
+          const liveRawType = fm.type;
+          let liveTypeNorm = '';
+          if (liveRawType !== undefined && liveRawType !== null && String(liveRawType).trim() !== '') {
+            if (typeof liveRawType !== 'string') {
+              throw new Error('Note was modified concurrently (invalid type).');
+            }
+            liveTypeNorm = liveRawType.trim().toLowerCase();
+            if (PROTECTED_TYPES.has(liveTypeNorm)) {
+              throw new Error('Note was modified concurrently to a protected type.');
+            }
+            if (!resolveKind(liveTypeNorm)) {
+              throw new Error('Note was modified concurrently (unknown type).');
+            }
+          }
+          if (liveTypeNorm !== snapshotTypeNorm) {
+            throw new Error('Note type changed concurrently; please run Expand Note again.');
+          }
+
+          const fmDateCheck = this.validateExpandDate(fm.date);
+          if (!fmDateCheck.ok) {
+            throw new Error(fmDateCheck.error);
+          }
+          if (fmDateCheck.missing !== snapshotDateCheck.missing || fmDateCheck.iso !== snapshotDateCheck.iso) {
+            throw new Error('Note date changed concurrently; please run Expand Note again.');
+          }
+
+          const cleanAliases = normalizeStringList(fm.aliases, 'aliases', { strict: true });
+          const cleanRelated = normalizeStringList(fm.related, 'related', { strict: true });
+
+          if (kind === 'session') {
+            const fmCourseRaw = toStringList(fm.course);
+            const preCourseRaw = toStringList(preWriteParsed.props.course);
+            if (
+              fmCourseRaw.length !== preCourseRaw.length ||
+              fmCourseRaw.some((val, idx) => val !== preCourseRaw[idx])
+            ) {
+              throw new Error('Course property changed concurrently; please run Expand Note again.');
+            }
+          }
+
+          const effectiveDate = fmDateCheck.iso || today;
+          const computedShamsi = gregorianToJalali(effectiveDate);
+
+          for (const [key, defVal] of Object.entries(templateProps)) {
+            if (isEmptyProp(fm[key])) {
+              fm[key] = cloneDefault(defVal);
+            }
+          }
+
+          fm.type = spec.type;
+          fm.date = effectiveDate;
+          if (fm.date_shamsi !== computedShamsi) {
+            fm.date_shamsi = computedShamsi;
+          }
+          if (Object.hasOwn(templateProps, 'aliases') || !isEmptyProp(fm.aliases)) {
+            fm.aliases = cleanAliases;
+          }
+          if (Object.hasOwn(templateProps, 'related') || !isEmptyProp(fm.related)) {
+            fm.related = cleanRelated;
+          }
+          if (kind === 'session') {
+            fm.course = toVaultWikilink(courseFile);
+            fm.session_no = sessionNo;
+          }
+          normalizeStatus(fm, kind, templateProps);
+        });
+
+        await this.app.vault.process(file, text => {
+          const clean = text.replace(/^\uFEFF/, '');
+          const headerMatch = clean.match(FRONTMATTER);
+          const header = headerMatch ? headerMatch[0] : '';
+          const body = headerMatch ? clean.slice(header.length) : clean;
+          const mergedBody = this.mergeTemplateBody(body, templateBody, targetBasename);
+          return header + mergedBody;
+        });
+
+        const shouldMoveToKindFolder = inInbox || !hadValidType;
+        const destFolder = shouldMoveToKindFolder
+          ? spec.folder
+          : file.parent?.path === '/'
+            ? ''
+            : file.parent?.path || '';
+        if (destFolder) await this.ensureFolder(destFolder);
+
+        const needsRenameCheck =
+          shouldMoveToKindFolder ||
+          derivedFromH1 ||
+          targetBasename !== file.basename ||
+          utf8ByteLength(`${file.basename}.md`) > MAX_FILENAME_BYTES;
+
+        let finalPath = file.path;
+        if (needsRenameCheck) {
+          finalPath = await this.uniqueNotePath(destFolder, targetBasename, file.path, {
+            sanitize: derivedFromH1,
+          });
         }
-        if (Object.hasOwn(templateProps, 'related') || !isEmptyProp(fm.related)) {
-          fm.related = toStringList(fm.related);
+
+        if (finalPath !== file.path) {
+          try {
+            await this.app.fileManager.renameFile(file, finalPath);
+          } catch (renameErr) {
+            const msg = `Expanded note updated, but moving file to ${finalPath} failed: ${renameErr?.message || String(renameErr)}`;
+            new Notice(msg);
+            throw new Error(msg);
+          }
+          new Notice(`Expanded and moved to ${finalPath}.`);
+        } else {
+          new Notice('Note expanded with missing template sections.');
         }
-        normalizeStatus(fm, kind, templateProps);
-      });
+        return file;
+      };
 
-      await this.app.vault.process(file, text => {
-        const clean = text.replace(/^\uFEFF/, '');
-        const headerMatch = clean.match(FRONTMATTER);
-        const header = headerMatch ? headerMatch[0] : '';
-        const body = headerMatch ? clean.slice(header.length) : clean;
-        const mergedBody = this.mergeTemplateBody(body, templateBody, file.basename);
-        return header + mergedBody;
-      });
-
-      let targetBasename = file.basename;
-      if (kind === 'exercise' && !EXERCISE_PREFIX_RE.test(targetBasename)) {
-        targetBasename = `EX - ${targetBasename}`;
-      }
-      const destFolder = inInbox
-        ? spec.folder
-        : file.parent?.path === '/'
-          ? ''
-          : file.parent?.path || '';
-      if (destFolder) await this.ensureFolder(destFolder);
-
-      const desiredPath = normalizePath(
-        destFolder ? `${destFolder}/${targetBasename}.md` : `${targetBasename}.md`,
-      );
-      if (desiredPath !== file.path) {
-        const finalPath = await this.uniqueNotePath(destFolder, targetBasename, file.path);
-        await this.app.fileManager.renameFile(file, finalPath);
-        new Notice(`Expanded and moved to ${finalPath}.`);
-      } else {
-        new Notice('Note expanded with missing template sections.');
-      }
-      return file;
+      return kind === 'session'
+        ? await this.enqueueCreation(executeExpand)
+        : await executeExpand();
     } finally {
       this.expandingFiles.delete(file);
     }
@@ -1651,3 +2288,7 @@ module.exports.gregorianToJalali = gregorianToJalali;
 module.exports.toggleRlmOnLine = toggleRlmOnLine;
 module.exports.detectLineDirection = detectLineDirection;
 module.exports.computeLineDirections = computeLineDirections;
+module.exports.safeTitle = safeTitle;
+module.exports.utf8ByteLength = utf8ByteLength;
+module.exports.toVaultWikilink = toVaultWikilink;
+module.exports.appendRelatedUnique = appendRelatedUnique;

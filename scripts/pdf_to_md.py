@@ -45,9 +45,27 @@ IGNORED_DIR_NAMES = {".git", ".obsidian", ".stfolder", ".stversions", ".trash"}
 
 _DIGIT_TRANSLATION = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 _PAGE_MARKER_RE = re.compile(
-    r"(?m)(?:^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?)?\[\[\s*PAGE\s*:\s*([0-9۰-۹٠-٩]+)\s*\]\](?:\*\*)?[ \t]*"
+    r"(?im)(?:^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?)?\[\[\s*PAGE\s*:\s*([0-9۰-۹٠-٩]+)\s*\]\](?:\*\*)?[ \t]*"
 )
 _FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---(?:\n|$)(.*)$", re.DOTALL)
+_EMPTY_FRONTMATTER_RE = re.compile(r"^---\n---(?:\n|$)(.*)$", re.DOTALL)
+_RESERVED_WIN_NAME_RE = re.compile(
+    r"^(?:CON|PRN|AUX|NUL|COM[1-9\u00B9\u00B2\u00B3]|LPT[1-9\u00B9\u00B2\u00B3])(?:\s*(?:\.|$))",
+    re.IGNORECASE,
+)
+_MAX_FILENAME_BYTES = 180
+_MANAGED_FRONTMATTER_KEYS = {
+    "type",
+    "source_pdf",
+    "source_sha256",
+    "total_pages",
+    "extracted_pages",
+    "status",
+    "model",
+    "date",
+    "date_shamsi",
+}
+_LIST_USER_KEYS = ("related", "aliases", "tags")
 _TRANSIENT_ERRNOS = {
     errno.ECONNRESET,
     errno.ETIMEDOUT,
@@ -147,11 +165,68 @@ def discover_pdfs(target: Path) -> list[Path]:
     return pdfs
 
 
+def _utf8_truncate(text: str, max_bytes: int) -> str:
+    """Truncate text to at most max_bytes UTF-8 bytes without splitting code points."""
+    if max_bytes <= 0:
+        return ""
+    total = 0
+    chars: list[str] = []
+    for ch in text:
+        ch_len = len(ch.encode("utf-8"))
+        if total + ch_len > max_bytes:
+            break
+        chars.append(ch)
+        total += ch_len
+    return "".join(chars)
+
+
+def _sanitize_title_core(segment: str) -> str:
+    """Apply steps 1-4 and 6 of the 7-step cross-platform filename sanitization contract."""
+    cleaned = re.sub(r"C#", "C Sharp", str(segment or ""))
+    cleaned = re.sub(r"[\u200E\u200F]", "", cleaned)
+    cleaned = re.sub(r'[<>:"/\\|?*#^\[\]\x00-\x1f\x7f]', " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"^[.\s]+|[.\s]+$", "", cleaned)
+    if not cleaned or not cleaned.replace("\u200C", "").strip():
+        return ""
+    if _RESERVED_WIN_NAME_RE.match(cleaned):
+        cleaned = f"_{cleaned}"
+    return cleaned
+
+
+def _fit_filename_stem(
+    raw_stem: str,
+    suffix: str = "",
+    max_bytes: int = _MAX_FILENAME_BYTES,
+    guard_reserved: bool = True,
+) -> str:
+    """Enforce reserved-name guard and strict UTF-8 byte cap including suffix and .md."""
+    budget = max(1, max_bytes - len(b".md") - len(suffix.encode("utf-8")))
+    stem = re.sub(r"^[.\s]+|[.\s]+$", "", str(raw_stem or ""))
+    stem = re.sub(r"[.\s]+$", "", _utf8_truncate(stem, budget))
+    if not stem or not stem.replace("\u200C", "").strip():
+        stem = _utf8_truncate("Untitled", budget)
+    if guard_reserved and _RESERVED_WIN_NAME_RE.match(stem):
+        stem = re.sub(r"[.\s]+$", "", _utf8_truncate(f"_{stem}", budget))
+    return stem
+
+
 def _sanitize_filename_segment(segment: str) -> str:
-    """Sanitize a path segment for safe cross-platform filenames while preserving Persian text."""
-    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "-", segment)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
-    return cleaned or "folder"
+    """Sanitize a filename stem using the full 7-step cross-platform contract."""
+    core = _sanitize_title_core(segment)
+    return _fit_filename_stem(core or "Untitled", suffix="", max_bytes=_MAX_FILENAME_BYTES, guard_reserved=True)
+
+
+def compute_file_sha256(path: Path) -> str:
+    """Compute lowercase SHA-256 hex digest of a file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def vault_relative_pdf_path(pdf_path: Path, vault_root: Path | None = None) -> str:
@@ -214,122 +289,291 @@ def strip_outer_markdown_fence(text: str) -> str:
     return normalized
 
 
-def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
-    """Parse simple YAML frontmatter key/value pairs and return (metadata, body)."""
+class InvalidFrontmatterError(RuntimeError):
+    """Raised when Markdown YAML frontmatter is syntactically invalid or unsupported."""
+
+
+class ChunkValidationError(RuntimeError):
+    """Non-transient error raised when an extracted chunk fails truncation or page coverage checks."""
+
+
+def _canonical_body(text: str) -> str:
+    """Normalize line endings and outer blank separator lines for exact body equality checks."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+
+
+def _strip_yaml_comment(line: str) -> str:
+    """Strip an unquoted trailing # comment from a single YAML line."""
+    in_quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_quote == '"':
+            escaped = True
+            continue
+        if ch in ('"', "'"):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+            continue
+        if ch == "#" and in_quote is None and (idx == 0 or line[idx - 1].isspace()):
+            return line[:idx].rstrip()
+    return line
+
+
+def _scan_flow_delta(text: str, start_depth: int = 0) -> int:
+    """Update bracket depth across a YAML line while respecting quotes and raising on unclosed quotes."""
+    depth = start_depth
+    in_quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_quote == '"':
+            escaped = True
+            continue
+        if ch in ('"', "'"):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+            continue
+        if ch == "#" and in_quote is None and (idx == 0 or text[idx - 1].isspace()):
+            break
+        if in_quote is None:
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth < 0:
+                    raise InvalidFrontmatterError("Unexpected ']' in YAML frontmatter.")
+    if in_quote is not None:
+        raise InvalidFrontmatterError("Unclosed quoted string in YAML frontmatter.")
+    return depth
+
+
+def _unquote_yaml_scalar(raw_val: str) -> str:
+    """Unquote a YAML scalar value, rejecting unclosed quotes."""
+    val = _strip_yaml_comment(raw_val).strip()
+    if not val or val in {"null", "~"}:
+        return ""
+    if val[0] == '"':
+        if len(val) < 2 or val[-1] != '"':
+            raise InvalidFrontmatterError(f"Unclosed double-quoted YAML scalar: {raw_val!r}")
+        try:
+            return str(json.loads(val))
+        except json.JSONDecodeError as exc:
+            raise InvalidFrontmatterError(f"Invalid double-quoted YAML scalar: {raw_val!r}") from exc
+    if val[0] == "'":
+        if len(val) < 2 or val[-1] != "'":
+            raise InvalidFrontmatterError(f"Unclosed single-quoted YAML scalar: {raw_val!r}")
+        return val[1:-1].replace("''", "'")
+    return val
+
+
+def _parse_flow_list(flow_text: str) -> list[str]:
+    """Parse a single- or multi-line YAML flow list '[a, b]' without corrupting brackets."""
+    cleaned = flow_text.strip()
+    if not cleaned.startswith("[") or not cleaned.endswith("]"):
+        raise InvalidFrontmatterError(f"Invalid YAML flow list: {flow_text!r}")
+    inner = cleaned[1:-1].strip()
+    if not inner:
+        return []
+
+    items: list[str] = []
+    buf: list[str] = []
+    in_quote: str | None = None
+    escaped = False
+    for ch in inner:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and in_quote == '"':
+            buf.append(ch)
+            escaped = True
+            continue
+        if ch in ('"', "'"):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+            buf.append(ch)
+            continue
+        if ch == "," and in_quote is None:
+            token_raw = "".join(buf).strip()
+            if token_raw:
+                token = _unquote_yaml_scalar(token_raw).strip()
+                if token:
+                    items.append(token)
+            buf = []
+            continue
+        buf.append(ch)
+
+    if in_quote is not None:
+        raise InvalidFrontmatterError("Unclosed quote inside YAML flow list.")
+    trailing_raw = "".join(buf).strip()
+    if trailing_raw:
+        token = _unquote_yaml_scalar(trailing_raw).strip()
+        if token:
+            items.append(token)
+    return items
+
+
+def _parse_yaml_list_block(raw_lines: list[str]) -> list[str]:
+    """Parse a YAML list key block (flow, multi-line flow, or block '- item') into list[str]."""
+    if not raw_lines:
+        return []
+    first_raw = raw_lines[0].split(":", 1)[1]
+    first_val = _strip_yaml_comment(first_raw).strip()
+
+    if first_val.startswith("["):
+        flow_parts = [first_val]
+        for sub in raw_lines[1:]:
+            sub_clean = _strip_yaml_comment(sub).strip()
+            if sub_clean:
+                flow_parts.append(sub_clean)
+        return _parse_flow_list(" ".join(flow_parts))
+
+    if first_val in {"null", "~"}:
+        if any(_strip_yaml_comment(s).strip() for s in raw_lines[1:]):
+            raise InvalidFrontmatterError("Unexpected lines after null YAML list.")
+        return []
+
+    if first_val:
+        if any(_strip_yaml_comment(s).strip() for s in raw_lines[1:]):
+            raise InvalidFrontmatterError(f"Unsupported multi-line YAML value after {first_val!r}.")
+        scalar = _unquote_yaml_scalar(first_val).strip()
+        return [scalar] if scalar else []
+
+    # Check if continuation is a multi-line flow list starting on the next line
+    non_empty_subs = [_strip_yaml_comment(s).strip() for s in raw_lines[1:] if _strip_yaml_comment(s).strip()]
+    if not non_empty_subs:
+        return []
+    if non_empty_subs[0].startswith("["):
+        return _parse_flow_list(" ".join(non_empty_subs))
+
+    items: list[str] = []
+    for sub_clean in non_empty_subs:
+        if sub_clean == "-":
+            continue
+        if not sub_clean.startswith("- "):
+            raise InvalidFrontmatterError(f"Expected YAML list item '- ...', found {sub_clean!r}")
+        item_val = _unquote_yaml_scalar(sub_clean[2:]).strip()
+        if item_val:
+            items.append(item_val)
+    return items
+
+
+def parse_frontmatter_document(
+    text: str,
+    *,
+    strict: bool = True,
+) -> tuple[dict[str, str], list[tuple[str, list[str]]], dict[str, list[str]], str]:
+    """Parse YAML frontmatter strictly, preserving user-owned keys and multi-line lists."""
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     if normalized.startswith("\ufeff"):
         normalized = normalized[1:]
+
+    if not (normalized == "---" or normalized.startswith("---\n")):
+        return {}, [], {}, normalized
+
+    empty_match = _EMPTY_FRONTMATTER_RE.match(normalized)
+    if empty_match:
+        return {}, [], {}, empty_match.group(1)
+
     match = _FRONTMATTER_RE.match(normalized)
     if not match:
-        return {}, normalized
+        if strict:
+            raise InvalidFrontmatterError("Unclosed YAML frontmatter.")
+        return {}, [], {}, normalized
+
+    blocks: list[tuple[str, list[str]]] = []
+    current_key: str | None = None
+    current_lines: list[str] = []
+    flow_depth = 0
+    seen_keys: set[str] = set()
+
+    for raw_line in match.group(1).splitlines():
+        if "\t" in raw_line[: len(raw_line) - len(raw_line.lstrip())]:
+            raise InvalidFrontmatterError("Tab indentation is invalid in YAML frontmatter.")
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            if current_key is not None:
+                current_lines.append(raw_line)
+            continue
+
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if flow_depth > 0:
+            if current_key is None:
+                raise InvalidFrontmatterError("Unexpected YAML continuation before key.")
+            current_lines.append(raw_line)
+            flow_depth = _scan_flow_delta(raw_line, flow_depth)
+            continue
+
+        if indent == 0:
+            if stripped.startswith("- "):
+                raise InvalidFrontmatterError("YAML frontmatter root must be a mapping, not a list.")
+            if ":" not in raw_line:
+                raise InvalidFrontmatterError(f"Invalid YAML frontmatter line: {raw_line!r}")
+            key_part, val_part = raw_line.split(":", 1)
+            key = key_part.strip()
+            if not key or any(c in key for c in "[]{}#"):
+                raise InvalidFrontmatterError(f"Invalid YAML frontmatter key: {key_part!r}")
+            if current_key is not None:
+                blocks.append((current_key, current_lines))
+            current_key = key
+            current_lines = [raw_line]
+            seen_keys.add(key)
+            flow_depth = _scan_flow_delta(val_part, 0)
+        else:
+            if current_key is None:
+                raise InvalidFrontmatterError("Unexpected indentation before first YAML key.")
+            current_lines.append(raw_line)
+            flow_depth = _scan_flow_delta(raw_line, flow_depth)
+
+    if flow_depth != 0:
+        raise InvalidFrontmatterError("Unclosed '[' in YAML frontmatter.")
+    if current_key is not None:
+        blocks.append((current_key, current_lines))
 
     meta: dict[str, str] = {}
-    for raw_line in match.group(1).splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#") or ":" not in stripped:
-            continue
-        key, raw_val = stripped.split(":", 1)
-        key = key.strip()
-        val = raw_val.strip()
-        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
-            try:
-                parsed = json.loads(val)
-                val = str(parsed)
-            except json.JSONDecodeError:
-                val = val[1:-1]
-        elif len(val) >= 2 and val[0] == "'" and val[-1] == "'":
-            val = val[1:-1].replace("''", "'")
-        if key:
-            meta[key] = val
-    return meta, match.group(2)
+    user_blocks: list[tuple[str, list[str]]] = []
+    user_lists: dict[str, list[str]] = {}
+    for key, raw_lines in blocks:
+        val_part = raw_lines[0].split(":", 1)[1]
+        if key in _LIST_USER_KEYS:
+            parsed_list = _parse_yaml_list_block(raw_lines)
+            user_lists[key] = parsed_list
+            user_blocks.append((key, raw_lines))
+            meta[key] = ""
+        elif key in _MANAGED_FRONTMATTER_KEYS:
+            if any(_strip_yaml_comment(s).strip() for s in raw_lines[1:]):
+                raise InvalidFrontmatterError(f"Unexpected multi-line structure for key {key!r}.")
+            meta[key] = _unquote_yaml_scalar(val_part)
+        else:
+            # Preserve arbitrary user-owned keys losslessly; still parse simple scalars into meta
+            if not any(_strip_yaml_comment(s).strip() for s in raw_lines[1:]):
+                meta[key] = _unquote_yaml_scalar(val_part)
+            user_blocks.append((key, raw_lines))
+
+    return meta, user_blocks, user_lists, match.group(2)
+
+
+def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
+    """Parse YAML frontmatter key/value pairs and return (metadata, body)."""
+    meta, _user_blocks, _user_lists, body = parse_frontmatter_document(text, strict=False)
+    return meta, body
 
 
 def parse_frontmatter_related(text: str) -> list[str]:
     """Extract existing related list entries from YAML frontmatter without external YAML libs."""
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    if normalized.startswith("\ufeff"):
-        normalized = normalized[1:]
-    match = _FRONTMATTER_RE.match(normalized)
-    if not match:
-        return []
-
-    def _unquote(item: str) -> str:
-        s = item.strip()
-        if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
-            try:
-                return str(json.loads(s)).strip()
-            except json.JSONDecodeError:
-                return s[1:-1].strip()
-        if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
-            return s[1:-1].replace("''", "'").strip()
-        return s
-
-    lines = match.group(1).splitlines()
-    for idx, raw_line in enumerate(lines):
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#") or ":" not in stripped:
-            continue
-        key, raw_val = stripped.split(":", 1)
-        if key.strip() != "related":
-            continue
-        val = raw_val.strip()
-        if val == "[]" or val == "null" or val == "~":
-            return []
-        if val.startswith("[") and val.endswith("]"):
-            inner = val[1:-1].strip()
-            if not inner:
-                return []
-            items: list[str] = []
-            buf: list[str] = []
-            in_quote: str | None = None
-            escaped = False
-            for ch in inner:
-                if escaped:
-                    buf.append(ch)
-                    escaped = False
-                    continue
-                if ch == "\\" and in_quote == '"':
-                    buf.append(ch)
-                    escaped = True
-                    continue
-                if ch in ('"', "'"):
-                    if in_quote is None:
-                        in_quote = ch
-                    elif in_quote == ch:
-                        in_quote = None
-                    buf.append(ch)
-                    continue
-                if ch == "," and in_quote is None:
-                    token = _unquote("".join(buf))
-                    if token:
-                        items.append(token)
-                    buf = []
-                    continue
-                buf.append(ch)
-            token = _unquote("".join(buf))
-            if token:
-                items.append(token)
-            return items
-        if val:
-            unquoted = _unquote(val)
-            return [unquoted] if unquoted else []
-
-        # Block YAML list under `related:`
-        items = []
-        base_indent = len(raw_line) - len(raw_line.lstrip(" "))
-        for sub_line in lines[idx + 1 :]:
-            if not sub_line.strip() or sub_line.strip().startswith("#"):
-                continue
-            sub_indent = len(sub_line) - len(sub_line.lstrip(" "))
-            sub_stripped = sub_line.strip()
-            if sub_indent <= base_indent and not sub_stripped.startswith("-"):
-                break
-            if sub_stripped.startswith("- "):
-                unquoted = _unquote(sub_stripped[2:])
-                if unquoted:
-                    items.append(unquoted)
-        return items
-    return []
+    _meta, _user_blocks, user_lists, _body = parse_frontmatter_document(text, strict=False)
+    return list(user_lists.get("related", []))
 
 
 def read_existing_extract(md_path: Path) -> tuple[dict[str, str], str]:
@@ -338,12 +582,26 @@ def read_existing_extract(md_path: Path) -> tuple[dict[str, str], str]:
     return parse_frontmatter(content)
 
 
-def read_existing_extract_full(md_path: Path) -> tuple[dict[str, str], list[str], str]:
-    """Read frontmatter metadata, preserved related list, and body from an existing extract."""
+def read_existing_extract_full(
+    md_path: Path,
+) -> tuple[dict[str, str], list[str], str, list[tuple[str, list[str]]], dict[str, list[str]]]:
+    """Read strict frontmatter metadata, user blocks, user lists, and body from an existing extract."""
     content = md_path.read_text(encoding="utf-8-sig")
-    meta, body = parse_frontmatter(content)
-    related = parse_frontmatter_related(content)
-    return meta, related, body
+    meta, user_blocks, user_lists, body = parse_frontmatter_document(content, strict=True)
+    return meta, list(user_lists.get("related", [])), body, user_blocks, user_lists
+
+
+def verify_target_ownership(dest: Path, expected_source: str) -> tuple[dict[str, str], list[tuple[str, list[str]]], dict[str, list[str]], str]:
+    """Verify an existing destination file is a valid pdf-extract owned by expected_source."""
+    content = dest.read_text(encoding="utf-8-sig")
+    meta, user_blocks, user_lists, body = parse_frontmatter_document(content, strict=True)
+    note_type = meta.get("type", "").strip()
+    source_pdf = meta.get("source_pdf", "").strip()
+    if note_type != "pdf-extract" or not source_pdf or source_pdf != expected_source:
+        raise RuntimeError(
+            f"Target file {dest} is not a pdf-extract owned by {expected_source}; refusing to overwrite."
+        )
+    return meta, user_blocks, user_lists, body
 
 
 def output_path_for(
@@ -352,15 +610,14 @@ def output_path_for(
     output_dir: Path,
     default_input_dir: Path | None = None,
     vault_root: Path | None = None,
+    reserved_paths: set[str] | None = None,
 ) -> Path:
-    """Compute a collision-safe destination .md path, adding a subfolder slug when nested."""
+    """Compute a collision-safe destination .md path with 7-step sanitization and batch reservation."""
     resolved_pdf = pdf_path.resolve()
     resolved_input = input_target.resolve()
     resolved_default_in = (DEFAULT_INPUT_DIR if default_input_dir is None else default_input_dir).resolve()
     resolved_vault = (VAULT_ROOT if vault_root is None else vault_root).resolve()
 
-    # Prefer DEFAULT_INPUT_DIR when input_target is a file or subfolder inside it so
-    # single-file runs (e.g. from the Obsidian plugin) and folder runs share the exact same output path.
     if resolved_pdf.is_relative_to(resolved_default_in) and (
         not input_target.is_dir()
         or resolved_input.is_relative_to(resolved_default_in)
@@ -374,41 +631,66 @@ def output_path_for(
     else:
         rel = Path(pdf_path.name)
 
-    clean_stem = _sanitize_filename_segment(pdf_path.stem)
+    clean_stem = _sanitize_title_core(pdf_path.stem) or "Untitled"
     parent_parts = rel.parts[:-1]
     if not parent_parts:
         base_stem = clean_stem
     else:
-        slug_parts = [_sanitize_filename_segment(part) for part in parent_parts]
+        slug_parts = [_sanitize_title_core(part) or "folder" for part in parent_parts]
         folder_slug = "__".join(slug_parts)
         base_stem = f"{folder_slug}__{clean_stem}"
-        if len(base_stem) > 180:
-            short_hash = hashlib.sha256(rel.as_posix().encode("utf-8")).hexdigest()[:8]
-            budget = max(24, 180 - len(clean_stem) - len(short_hash) - 4)
-            base_stem = f"{folder_slug[:budget].rstrip('_- ')}_{short_hash}__{clean_stem}"
 
-    candidate = output_dir / f"{base_stem}.md"
     expected_source = source_wikilink(pdf_path, resolved_vault)
-    if candidate.exists():
-        try:
-            existing_meta, _ = read_existing_extract(candidate)
-        except OSError:
-            existing_meta = {}
-        existing_source = existing_meta.get("source_pdf", "")
-        if (
-            existing_meta.get("type") == "pdf-extract"
-            and existing_source
-            and existing_source != expected_source
-        ):
-            unique_key = (
-                resolved_pdf.relative_to(resolved_vault).as_posix()
-                if resolved_pdf.is_relative_to(resolved_vault)
-                else resolved_pdf.as_posix()
-            )
-            short_hash = hashlib.sha256(unique_key.encode("utf-8")).hexdigest()[:8]
-            candidate = output_dir / f"{base_stem}__{short_hash}.md"
+    unique_key = (
+        resolved_pdf.relative_to(resolved_vault).as_posix()
+        if resolved_pdf.is_relative_to(resolved_vault)
+        else resolved_pdf.as_posix()
+    )
+    short_hash = hashlib.sha256(unique_key.encode("utf-8")).hexdigest()[:8]
 
-    return candidate
+    def _norm_key(p: Path) -> str:
+        return os.path.normcase(str(p.resolve()))
+
+    def _is_available_or_owned(cand: Path) -> bool:
+        key = _norm_key(cand)
+        if reserved_paths is not None and key in reserved_paths:
+            return False
+        if not cand.exists():
+            return True
+        try:
+            existing_meta, _ = read_existing_extract(cand)
+        except (OSError, InvalidFrontmatterError):
+            # Unreadable or invalid frontmatter at exact base stem -> return base cand so ownership guard refuses cleanly.
+            return cand == base_candidate
+        existing_type = existing_meta.get("type", "").strip()
+        existing_source = existing_meta.get("source_pdf", "").strip()
+        if existing_type != "pdf-extract" or not existing_source:
+            # Unrelated note (e.g., type: source) -> keep base cand so ownership check refuses without overwriting.
+            return cand == base_candidate
+        return existing_source == expected_source
+
+    fitted_base = _fit_filename_stem(base_stem, suffix="", max_bytes=_MAX_FILENAME_BYTES, guard_reserved=True)
+    base_candidate = output_dir / f"{fitted_base}.md"
+    if _is_available_or_owned(base_candidate):
+        if reserved_paths is not None:
+            reserved_paths.add(_norm_key(base_candidate))
+        return base_candidate
+
+    for attempt in range(1, 10000):
+        disambig_suffix = f"__{short_hash}" if attempt == 1 else f"__{short_hash}_{attempt}"
+        fitted_stem = _fit_filename_stem(
+            base_stem,
+            suffix=disambig_suffix,
+            max_bytes=_MAX_FILENAME_BYTES,
+            guard_reserved=True,
+        )
+        candidate = output_dir / f"{fitted_stem}{disambig_suffix}.md"
+        if _is_available_or_owned(candidate):
+            if reserved_paths is not None:
+                reserved_paths.add(_norm_key(candidate))
+            return candidate
+
+    raise RuntimeError(f"Could not allocate unique destination path for {pdf_path}")
 
 
 def build_chunk_prompt(start_page: int, end_page: int, total_pages: int) -> str:
@@ -438,17 +720,30 @@ def format_chunk_markdown(
     start_page: int,
     end_page: int,
 ) -> str:
-    """Replace [[PAGE:N]] markers with Obsidian deep-link headings or prepend a fallback heading."""
+    """Validate strict page-marker coverage and replace [[PAGE:N]] markers with Obsidian headings."""
     cleaned = strip_outer_markdown_fence(raw_text)
     matches = list(_PAGE_MARKER_RE.finditer(cleaned))
+    expected = list(range(start_page, end_page + 1))
     if not matches:
-        heading = fallback_deeplink_heading(escaped_pdf_path, start_page, end_page)
-        return f"{heading}\n\n{cleaned}".strip() if cleaned else heading
+        raise ChunkValidationError(
+            f"Missing page markers for pages {start_page}-{end_page}; expected markers {expected}."
+        )
 
     found_nums = [_parse_marker_page_number(match.group(1)) for match in matches]
     chunk_len = end_page - start_page + 1
     # If the model numbered chunk pages 1..k instead of start_page..end_page, shift to absolute pages.
     use_offset = start_page > 1 and all(1 <= num <= chunk_len for num in found_nums)
+    normalized_nums = [num + (start_page - 1) if use_offset else num for num in found_nums]
+
+    if len(set(normalized_nums)) != len(normalized_nums):
+        raise ChunkValidationError(
+            f"Duplicate page markers in chunk {start_page}-{end_page}: {normalized_nums}."
+        )
+    if normalized_nums != expected:
+        raise ChunkValidationError(
+            f"Incomplete or out-of-order page markers for pages {start_page}-{end_page}: "
+            f"got {normalized_nums}, expected {expected}."
+        )
 
     def _replace_marker(match: re.Match[str]) -> str:
         raw_num = _parse_marker_page_number(match.group(1))
@@ -493,11 +788,11 @@ def gregorian_to_jalali(date_str: str) -> str:
 
 
 def atomic_write_text(dest: Path, content: str) -> None:
-    """Atomically write UTF-8 LF text via an adjacent .tmp file and os.replace(), cleaning up on failure."""
+    """Atomically write UTF-8 LF text via an adjacent .ocr-*.tmp file and os.replace(), cleaning up on failure."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=str(dest.parent),
-        prefix=f".{dest.stem}.",
+        prefix=".ocr-",
         suffix=".tmp",
     )
     tmp_path = Path(tmp_name)
@@ -523,6 +818,16 @@ def atomic_write_text(dest: Path, content: str) -> None:
         raise
 
 
+def _format_yaml_list_lines(key: str, items: list[str]) -> list[str]:
+    clean_items = [str(item).strip() for item in items if str(item).strip()]
+    if not clean_items:
+        return [f"{key}: []"]
+    out = [f"{key}:"]
+    for item in clean_items:
+        out.append(f"  - {json.dumps(item, ensure_ascii=False)}")
+    return out
+
+
 def render_document(
     pdf_path: Path,
     body_with_header: str,
@@ -533,16 +838,25 @@ def render_document(
     vault_root: Path | None = None,
     date_str: str | None = None,
     related: list[str] | None = None,
+    source_sha256: str | None = None,
+    user_frontmatter_blocks: list[tuple[str, list[str]]] | None = None,
+    user_lists: Mapping[str, list[str]] | None = None,
 ) -> str:
-    """Assemble YAML frontmatter and Markdown body with LF line endings."""
+    """Assemble YAML frontmatter and Markdown body with LF line endings, preserving user metadata."""
     wikilink = source_wikilink(pdf_path, vault_root)
+    sha256_val = source_sha256 if source_sha256 is not None else compute_file_sha256(pdf_path)
     today = date_str or dt.date.today().isoformat()
     shamsi = gregorian_to_jalali(today)
     clean_related = [str(item).strip() for item in (related or []) if str(item).strip()]
+    list_map = dict(user_lists or {})
+    if related is not None or "related" not in list_map:
+        list_map["related"] = clean_related
+
     lines = [
         "---",
         "type: pdf-extract",
         f"source_pdf: {json.dumps(wikilink, ensure_ascii=False)}",
+        f"source_sha256: {json.dumps(sha256_val, ensure_ascii=False)}",
         f"total_pages: {total_pages}",
         f"extracted_pages: {extracted_pages}",
         f"status: {status}",
@@ -550,12 +864,21 @@ def render_document(
         f"date: {today}",
         f"date_shamsi: {json.dumps(shamsi, ensure_ascii=False)}",
     ]
-    if clean_related:
-        lines.append("related:")
-        for item in clean_related:
-            lines.append(f"  - {json.dumps(item, ensure_ascii=False)}")
-    else:
-        lines.append("related: []")
+
+    wrote_related = False
+    for key, raw_lines in user_frontmatter_blocks or []:
+        if key in _MANAGED_FRONTMATTER_KEYS:
+            continue
+        if key in _LIST_USER_KEYS:
+            lines.extend(_format_yaml_list_lines(key, list_map.get(key, [])))
+            if key == "related":
+                wrote_related = True
+        else:
+            lines.extend(raw_lines)
+
+    if not wrote_related:
+        lines.extend(_format_yaml_list_lines("related", list_map.get("related", [])))
+
     lines.append("---")
     frontmatter = "\n".join(lines)
     clean_body = body_with_header.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -617,6 +940,17 @@ def is_openrouter_host(url: str | None) -> bool:
         return False
     host = (parsed.hostname or "").lower().rstrip(".")
     return host == "openrouter.ai" or host.endswith(".openrouter.ai")
+
+
+def is_openai_host(url: str | None) -> bool:
+    """Return True only when the URL uses http/https and targets api.openai.com."""
+    if not url:
+        return False
+    parsed = urllib.parse.urlparse(url.strip())
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return host == "api.openai.com"
 
 
 def normalize_openai_chat_url(base_url: str) -> str:
@@ -692,22 +1026,31 @@ def resolve_model(
     )
 
 
-def resolve_api_key(provider: str, env: Mapping[str, str] | None = None) -> str:
-    """Resolve API key for the selected backend provider."""
-    env_map = os.environ if env is None else env
+def required_api_key_env_var(provider: str, target_url: str = "") -> str:
+    """Return the exact environment variable required for the selected backend without fallback."""
     if provider == "gemini":
-        return env_map.get("GEMINI_API_KEY", "").strip()
-    return (
-        env_map.get("PDF_API_KEY", "").strip()
-        or env_map.get("OPENAI_API_KEY", "").strip()
-        or env_map.get("OPENROUTER_API_KEY", "").strip()
-        or env_map.get("GEMINI_API_KEY", "").strip()
-    )
+        return "GEMINI_API_KEY"
+    if provider == "openrouter" or is_openrouter_host(target_url):
+        return "OPENROUTER_API_KEY"
+    if is_openai_host(target_url):
+        return "OPENAI_API_KEY"
+    return "PDF_API_KEY"
+
+
+def resolve_api_key(
+    provider: str,
+    env: Mapping[str, str] | None = None,
+    target_url: str = "",
+) -> str:
+    """Resolve API key strictly for the selected backend provider (no cross-provider fallback)."""
+    env_map = os.environ if env is None else env
+    env_var = required_api_key_env_var(provider, target_url)
+    return env_map.get(env_var, "").strip()
 
 
 def is_transient_error(exc: BaseException) -> bool:
     """Return True for 429, 5xx, timeouts, and transient socket/URL errors."""
-    if isinstance(exc, OpenAIResponseError):
+    if isinstance(exc, (OpenAIResponseError, ChunkValidationError, InvalidFrontmatterError)):
         return False
 
     status = _extract_http_status(exc)
@@ -949,6 +1292,13 @@ def parse_openai_response_text(raw_body: str, pdf_name: str, start_page: int, en
         )
 
     first = choices[0]
+    if isinstance(first, dict):
+        finish_reason = first.get("finish_reason")
+        if isinstance(finish_reason, str) and finish_reason.strip().lower() == "length":
+            raise OpenAIResponseError(
+                f"Provider response truncated (finish_reason=length) for {pdf_name} "
+                f"pages {start_page}-{end_page}; use a smaller --chunk-size."
+            )
     message = first.get("message") if isinstance(first, dict) else None
     content = message.get("content") if isinstance(message, dict) else None
 
@@ -1104,6 +1454,16 @@ def extract_chunk_with_gemini(
                 sleep_fn=sleep_fn,
             )
 
+        candidates = getattr(response, "candidates", None) or []
+        for cand in candidates:
+            raw_reason = getattr(cand, "finish_reason", None)
+            reason_name = str(getattr(raw_reason, "name", raw_reason) or "").strip().upper()
+            if reason_name == "MAX_TOKENS" or reason_name.endswith(".MAX_TOKENS"):
+                raise ChunkValidationError(
+                    f"Gemini response truncated (MAX_TOKENS) for {pdf_path.name} "
+                    f"pages {start_page}-{end_page}; use a smaller --chunk-size."
+                )
+
         text = getattr(response, "text", None) or ""
         if not text.strip():
             raise RuntimeError(
@@ -1117,6 +1477,24 @@ def extract_chunk_with_gemini(
         retry_base_delay=retry_base_delay,
         sleep_fn=sleep_fn,
     )
+
+
+def _read_pdf_page_count(pdf_path: Path, pdf_reader_cls: Any) -> int:
+    """Open a PDF (decrypting empty password if needed) and return its positive page count."""
+    with pdf_path.open("rb") as fh:
+        reader = pdf_reader_cls(fh)
+        if getattr(reader, "is_encrypted", False):
+            try:
+                if not reader.decrypt(""):
+                    raise RuntimeError(f"PDF is password-protected: {pdf_path.name}")
+            except RuntimeError:
+                raise
+            except Exception as exc:
+                raise RuntimeError(f"Failed to decrypt PDF {pdf_path.name}: {exc}") from exc
+        total_pages = len(reader.pages)
+        if total_pages <= 0:
+            raise RuntimeError(f"PDF has 0 pages: {pdf_path.name}")
+        return total_pages
 
 
 def process_pdf(
@@ -1139,91 +1517,173 @@ def process_pdf(
     sleep_fn: Callable[[float], None] | None = None,
     chunk_extractor: Callable[[bytes, int, int, int], str] | None = None,
     existing_related: list[str] | None = None,
+    source_sha256: str | None = None,
+    user_frontmatter_blocks: list[tuple[str, list[str]]] | None = None,
+    user_lists: Mapping[str, list[str]] | None = None,
+    force_replace: bool = False,
 ) -> None:
     """Extract remaining chunks of a PDF and update the target Markdown file atomically after every chunk."""
     resolved_vault = VAULT_ROOT if vault_root is None else vault_root
     escaped_pdf = escape_wikilink_path(vault_relative_pdf_path(pdf_path, resolved_vault))
     wikilink = f"[[{escaped_pdf}]]"
+    pdf_sha256 = source_sha256 if source_sha256 is not None else compute_file_sha256(pdf_path)
     header = f"# {pdf_path.stem}\n\nSource PDF: {wikilink}"
 
     stripped_existing = existing_body.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if stripped_existing:
+    if stripped_existing and not force_replace:
         accumulated_body = (
             stripped_existing if stripped_existing.startswith("# ") else f"{header}\n\n{stripped_existing}"
         )
     else:
         accumulated_body = header
 
-    with pdf_path.open("rb") as fh:
-        reader = pdf_reader_cls(fh)
-        if getattr(reader, "is_encrypted", False):
-            try:
-                if not reader.decrypt(""):
-                    raise RuntimeError(f"PDF is password-protected: {pdf_path.name}")
-            except RuntimeError:
-                raise
-            except Exception as exc:
-                raise RuntimeError(f"Failed to decrypt PDF {pdf_path.name}: {exc}") from exc
+    cur_blocks = list(user_frontmatter_blocks or [])
+    cur_lists = dict(user_lists or {})
+    cur_related = list(existing_related or cur_lists.get("related", []))
+    initial_disk_body = _canonical_body(existing_body)
+    expect_existing = start_from_page > 1
+    expected_disk_body = initial_disk_body
+    staged_force = bool(force_replace and dest.exists())
+    staging_path: Path | None = None
 
-        total_pages = len(reader.pages)
-        if total_pages <= 0:
-            raise RuntimeError(f"PDF has 0 pages: {pdf_path.name}")
+    if staged_force:
+        verify_target_ownership(dest, wikilink)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=str(dest.parent), prefix=".ocr-", suffix=".tmp")
+        os.close(fd)
+        staging_path = Path(tmp_name)
 
-        if start_from_page > total_pages:
-            doc = render_document(
-                pdf_path=pdf_path,
-                body_with_header=accumulated_body,
-                model=model,
-                total_pages=total_pages,
-                extracted_pages=total_pages,
-                status="complete",
-                vault_root=resolved_vault,
-                related=existing_related,
+    def _refresh_from_disk_before_commit(expected_body: str) -> tuple[list[tuple[str, list[str]]], dict[str, list[str]], list[str]]:
+        if not dest.is_file():
+            raise RuntimeError(
+                f"Target extract {dest} was deleted externally during extraction; aborting."
             )
-            atomic_write_text(dest, doc)
-            emit_status(f"OUTPUT:{output_report_path(dest, resolved_vault)}")
-            return
+        _meta, disk_blocks, disk_lists, disk_body = verify_target_ownership(dest, wikilink)
+        if _canonical_body(disk_body) != expected_body:
+            raise RuntimeError(
+                f"Target extract body changed externally on disk ({dest}); aborting without overwriting."
+            )
+        return disk_blocks, disk_lists, list(disk_lists.get("related", []))
 
-        for chunk_start in range(start_from_page, total_pages + 1, chunk_size):
-            chunk_end = min(chunk_start + chunk_size - 1, total_pages)
-            chunk_bytes = build_chunk_bytes(reader, chunk_start, chunk_end, pdf_writer_cls)
-            if chunk_extractor is not None:
-                raw_chunk_md = chunk_extractor(chunk_bytes, chunk_start, chunk_end, total_pages)
-            else:
-                raw_chunk_md = extract_chunk_with_gemini(
-                    client=client,
-                    types_mod=types_mod,
+    try:
+        with pdf_path.open("rb") as fh:
+            reader = pdf_reader_cls(fh)
+            if getattr(reader, "is_encrypted", False):
+                try:
+                    if not reader.decrypt(""):
+                        raise RuntimeError(f"PDF is password-protected: {pdf_path.name}")
+                except RuntimeError:
+                    raise
+                except Exception as exc:
+                    raise RuntimeError(f"Failed to decrypt PDF {pdf_path.name}: {exc}") from exc
+
+            total_pages = len(reader.pages)
+            if total_pages <= 0:
+                raise RuntimeError(f"PDF has 0 pages: {pdf_path.name}")
+
+            if start_from_page > total_pages:
+                if expect_existing:
+                    cur_blocks, cur_lists, cur_related = _refresh_from_disk_before_commit(expected_disk_body)
+                elif dest.exists():
+                    raise RuntimeError(f"Target extract {dest} appeared concurrently; aborting.")
+                doc = render_document(
                     pdf_path=pdf_path,
-                    chunk_bytes=chunk_bytes,
-                    start_page=chunk_start,
-                    end_page=chunk_end,
-                    total_pages=total_pages,
+                    body_with_header=accumulated_body,
                     model=model,
+                    total_pages=total_pages,
+                    extracted_pages=total_pages,
+                    status="complete",
                     vault_root=resolved_vault,
-                    inline_max_bytes=inline_max_bytes,
-                    max_retries=max_retries,
-                    retry_base_delay=retry_base_delay,
-                    poll_interval=poll_interval,
-                    poll_timeout=poll_timeout,
-                    sleep_fn=sleep_fn,
+                    related=cur_related,
+                    source_sha256=pdf_sha256,
+                    user_frontmatter_blocks=cur_blocks,
+                    user_lists=cur_lists,
                 )
-            chunk_md = format_chunk_markdown(raw_chunk_md, escaped_pdf, chunk_start, chunk_end)
-            accumulated_body = f"{accumulated_body}\n\n{chunk_md}"
-            status = "complete" if chunk_end >= total_pages else "partial"
-            doc = render_document(
-                pdf_path=pdf_path,
-                body_with_header=accumulated_body,
-                model=model,
-                total_pages=total_pages,
-                extracted_pages=chunk_end,
-                status=status,
-                vault_root=resolved_vault,
-                related=existing_related,
-            )
-            atomic_write_text(dest, doc)
-            emit_status(f"PROGRESS:{chunk_end}/{total_pages}")
+                atomic_write_text(dest, doc)
+                emit_status(f"OUTPUT:{output_report_path(dest, resolved_vault)}")
+                return
 
-    emit_status(f"OUTPUT:{output_report_path(dest, resolved_vault)}")
+            for chunk_start in range(start_from_page, total_pages + 1, chunk_size):
+                chunk_end = min(chunk_start + chunk_size - 1, total_pages)
+                chunk_bytes = build_chunk_bytes(reader, chunk_start, chunk_end, pdf_writer_cls)
+                if chunk_extractor is not None:
+                    raw_chunk_md = chunk_extractor(chunk_bytes, chunk_start, chunk_end, total_pages)
+                else:
+                    raw_chunk_md = extract_chunk_with_gemini(
+                        client=client,
+                        types_mod=types_mod,
+                        pdf_path=pdf_path,
+                        chunk_bytes=chunk_bytes,
+                        start_page=chunk_start,
+                        end_page=chunk_end,
+                        total_pages=total_pages,
+                        model=model,
+                        vault_root=resolved_vault,
+                        inline_max_bytes=inline_max_bytes,
+                        max_retries=max_retries,
+                        retry_base_delay=retry_base_delay,
+                        poll_interval=poll_interval,
+                        poll_timeout=poll_timeout,
+                        sleep_fn=sleep_fn,
+                    )
+                chunk_md = format_chunk_markdown(raw_chunk_md, escaped_pdf, chunk_start, chunk_end)
+                accumulated_body = f"{accumulated_body}\n\n{chunk_md}"
+                status = "complete" if chunk_end >= total_pages else "partial"
+
+                if staged_force:
+                    assert staging_path is not None
+                    if chunk_end >= total_pages:
+                        cur_blocks, cur_lists, cur_related = _refresh_from_disk_before_commit(initial_disk_body)
+                    doc = render_document(
+                        pdf_path=pdf_path,
+                        body_with_header=accumulated_body,
+                        model=model,
+                        total_pages=total_pages,
+                        extracted_pages=chunk_end,
+                        status=status,
+                        vault_root=resolved_vault,
+                        related=cur_related,
+                        source_sha256=pdf_sha256,
+                        user_frontmatter_blocks=cur_blocks,
+                        user_lists=cur_lists,
+                    )
+                    atomic_write_text(staging_path, doc)
+                    if chunk_end >= total_pages:
+                        os.replace(staging_path, dest)
+                        staging_path = None
+                else:
+                    if expect_existing:
+                        cur_blocks, cur_lists, cur_related = _refresh_from_disk_before_commit(expected_disk_body)
+                    elif dest.exists():
+                        raise RuntimeError(
+                            f"Target extract {dest} was created externally during extraction; aborting."
+                        )
+                    doc = render_document(
+                        pdf_path=pdf_path,
+                        body_with_header=accumulated_body,
+                        model=model,
+                        total_pages=total_pages,
+                        extracted_pages=chunk_end,
+                        status=status,
+                        vault_root=resolved_vault,
+                        related=cur_related,
+                        source_sha256=pdf_sha256,
+                        user_frontmatter_blocks=cur_blocks,
+                        user_lists=cur_lists,
+                    )
+                    atomic_write_text(dest, doc)
+                    expect_existing = True
+                    expected_disk_body = _canonical_body(accumulated_body)
+
+                emit_status(f"PROGRESS:{chunk_end}/{total_pages}")
+
+        emit_status(f"OUTPUT:{output_report_path(dest, resolved_vault)}")
+    finally:
+        if staging_path is not None and staging_path.exists():
+            try:
+                staging_path.unlink()
+            except OSError:
+                pass
 
 
 def _parse_non_negative_int(value: str | None) -> int | None:
@@ -1341,24 +1801,97 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No PDF files found in {input_target}", flush=True)
         return 0
 
-    work_items: list[tuple[Path, Path, int, str, list[str]]] = []
+    try:
+        from pypdf import PdfReader, PdfWriter
+    except ImportError:
+        emit_error(
+            "Error: pypdf is not installed. Run: pip install -r scripts/requirements.txt"
+        )
+        return 1
+
+    work_items: list[
+        tuple[
+            Path,
+            Path,
+            int,
+            str,
+            list[str],
+            str,
+            list[tuple[str, list[str]]],
+            dict[str, list[str]],
+            bool,
+        ]
+    ] = []
+    reserved_paths: set[str] = set()
     skipped = 0
     failed = 0
 
     for pdf_path in pdfs:
-        dest = output_path_for(pdf_path, input_target, output_dir)
-        if dest.exists() and not args.force:
+        dest = output_path_for(
+            pdf_path,
+            input_target,
+            output_dir,
+            reserved_paths=reserved_paths,
+        )
+        expected_source = source_wikilink(pdf_path)
+        try:
+            pdf_sha256 = compute_file_sha256(pdf_path)
+            actual_total_pages = _read_pdf_page_count(pdf_path, PdfReader)
+        except Exception as exc:
+            emit_error(f"Error reading source PDF {pdf_path}: {exc}")
+            failed += 1
+            continue
+
+        if dest.exists():
             try:
-                meta, existing_related, existing_body = read_existing_extract_full(dest)
-            except OSError as exc:
-                emit_error(f"Error reading existing extract {dest}: {exc}")
+                meta, user_blocks, user_lists, existing_body = verify_target_ownership(dest, expected_source)
+            except (OSError, RuntimeError, InvalidFrontmatterError) as exc:
+                emit_error(f"Error validating target extract {dest}: {exc}")
                 failed += 1
                 continue
 
-            note_type = meta.get("type", "").strip()
-            status = meta.get("status", "").strip().lower()
+            existing_related = list(user_lists.get("related", []))
+            if args.force:
+                work_items.append(
+                    (
+                        pdf_path,
+                        dest,
+                        1,
+                        existing_body,
+                        existing_related,
+                        pdf_sha256,
+                        user_blocks,
+                        user_lists,
+                        True,
+                    )
+                )
+                continue
 
-            if status == "complete" or (note_type == "pdf-extract" and not status):
+            existing_sha = meta.get("source_sha256", "").strip().lower()
+            if not existing_sha:
+                emit_error(
+                    f"Error: existing extract {dest} is missing 'source_sha256'; pass --force to re-extract."
+                )
+                failed += 1
+                continue
+            if existing_sha != pdf_sha256:
+                emit_error(
+                    f"Error: source PDF changed (source_sha256 mismatch) for {dest}; pass --force to re-extract."
+                )
+                failed += 1
+                continue
+
+            existing_total = _parse_non_negative_int(meta.get("total_pages"))
+            if existing_total is None or existing_total != actual_total_pages:
+                emit_error(
+                    f"Error: source PDF page count changed for {dest} "
+                    f"({existing_total} != {actual_total_pages}); pass --force to re-extract."
+                )
+                failed += 1
+                continue
+
+            status = meta.get("status", "").strip().lower()
+            if status == "complete" or not status:
                 print(f"[skip] {dest} (already complete; pass --force to overwrite)", flush=True)
                 emit_status(f"OUTPUT:{output_report_path(dest)}")
                 skipped += 1
@@ -1366,22 +1899,34 @@ def main(argv: list[str] | None = None) -> int:
 
             if status == "partial":
                 extracted_pages = _parse_non_negative_int(meta.get("extracted_pages"))
-                if extracted_pages is None:
+                if extracted_pages is None or extracted_pages > actual_total_pages:
                     emit_error(
-                        f"Error: invalid or missing 'extracted_pages' in partial extract {dest}; pass --force to re-extract."
+                        f"Error: invalid 'extracted_pages' in partial extract {dest}; pass --force to re-extract."
                     )
                     failed += 1
                     continue
-                work_items.append((pdf_path, dest, extracted_pages + 1, existing_body, existing_related))
+                work_items.append(
+                    (
+                        pdf_path,
+                        dest,
+                        extracted_pages + 1,
+                        existing_body,
+                        existing_related,
+                        pdf_sha256,
+                        user_blocks,
+                        user_lists,
+                        False,
+                    )
+                )
                 continue
 
             emit_error(
-                f"Error: existing file {dest} has unsupported status {status!r} (type={note_type!r}); pass --force to overwrite."
+                f"Error: existing file {dest} has unsupported status {status!r}; pass --force to overwrite."
             )
             failed += 1
             continue
 
-        work_items.append((pdf_path, dest, 1, "", []))
+        work_items.append((pdf_path, dest, 1, "", [], pdf_sha256, [], {}, False))
 
     if not work_items:
         print(f"Done: 0 extracted, {skipped} skipped, {failed} failed.", flush=True)
@@ -1393,25 +1938,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    api_key = resolve_api_key(provider)
+    target_url = endpoint_url if provider == "openai" else gemini_base_url
+    api_key = resolve_api_key(provider, target_url=target_url)
     if not api_key:
+        req_var = required_api_key_env_var(provider, target_url)
         if provider == "gemini":
             emit_error(
-                "Error: GEMINI_API_KEY is not set. Export GEMINI_API_KEY or place it in .env at the repository root."
+                f"Error: {req_var} is not set. Export {req_var} or place it in .env at the repository root."
             )
         else:
             emit_error(
-                "Error: API key is not set for OpenAI-compatible backend. "
-                "Set PDF_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, or GEMINI_API_KEY."
+                f"Error: {req_var} is not set for the selected OpenAI-compatible endpoint."
             )
-        return 1
-
-    try:
-        from pypdf import PdfReader, PdfWriter
-    except ImportError:
-        emit_error(
-            "Error: pypdf is not installed. Run: pip install -r scripts/requirements.txt"
-        )
         return 1
 
     client: Any = None
@@ -1438,7 +1976,17 @@ def main(argv: list[str] | None = None) -> int:
 
     extracted = 0
 
-    for pdf_path, dest, start_page, existing_body, existing_related in work_items:
+    for (
+        pdf_path,
+        dest,
+        start_page,
+        existing_body,
+        existing_related,
+        pdf_sha256,
+        user_blocks,
+        user_lists,
+        force_replace,
+    ) in work_items:
         action = "resume" if start_page > 1 else "extract"
         print(
             f"[{action}] {pdf_path} -> {dest} (from page {start_page}, provider: {provider}, model: {model}, chunk_size: {args.chunk_size})",
@@ -1488,6 +2036,10 @@ def main(argv: list[str] | None = None) -> int:
                 chunk_size=args.chunk_size,
                 chunk_extractor=_extract_chunk,
                 existing_related=existing_related,
+                source_sha256=pdf_sha256,
+                user_frontmatter_blocks=user_blocks,
+                user_lists=user_lists,
+                force_replace=force_replace,
             )
             extracted += 1
         except Exception as exc:

@@ -18,6 +18,7 @@
     "99 System/Views/"
   ],
   "mobileToolbarCommands": [
+    "obsivium:expand-note",
     "omnisearch:show-modal",
     "file-explorer:move-file",
     "editor:attach-file",
