@@ -163,13 +163,54 @@ function gregorianToJalali(value) {
   return `${pad4(jy)}-${pad2(jm)}-${pad2(jd)}`;
 }
 
+const ISO_DATE_TIME_RE =
+  /^(\d{4}-\d{2}-\d{2})(?:[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:[Zz]|([+-])(\d{2}):?(\d{2}))?)?$/;
+
+function validISOTimestamp(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  const match = trimmed.match(ISO_DATE_TIME_RE);
+  if (!match || !validISO(match[1]) || match[2] === undefined) return false;
+  const hh = Number(match[2]);
+  const mm = Number(match[3]);
+  const ss = match[4] === undefined ? 0 : Number(match[4]);
+  if (hh > 23 || mm > 59 || ss > 59) return false;
+  if (match[6] !== undefined) {
+    const oh = Number(match[6]);
+    const om = Number(match[7]);
+    if (oh > 23 || om > 59) return false;
+  }
+  return true;
+}
+
 function isoDateValue(value) {
   if (value instanceof Date) {
     return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : '';
   }
   if (typeof value !== 'string') return '';
-  const match = value.trim().match(/^(\d{4}-\d{2}-\d{2})(?:T.*)?$/);
-  return match && validISO(match[1]) ? match[1] : '';
+  const trimmed = value.trim();
+  if (validISO(trimmed)) return trimmed;
+  if (validISOTimestamp(trimmed)) return trimmed.slice(0, 10);
+  return '';
+}
+
+function preservedDateValue(raw, normalizedIso) {
+  if (raw instanceof Date && Number.isFinite(raw.getTime())) {
+    if (
+      raw.toISOString().slice(0, 10) === normalizedIso &&
+      (raw.getUTCHours() || raw.getUTCMinutes() || raw.getUTCSeconds() || raw.getUTCMilliseconds())
+    ) {
+      return raw;
+    }
+    return normalizedIso;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (validISOTimestamp(trimmed) && trimmed.slice(0, 10) === normalizedIso) {
+      return trimmed;
+    }
+  }
+  return normalizedIso;
 }
 
 function digits(value) {
@@ -246,8 +287,28 @@ function safeTitle(value) {
 }
 
 function toVaultWikilink(file) {
-  const cleanPath = normalizePath(file.path).replace(/\.md$/i, '');
-  return `[[${cleanPath}]]`;
+  const cleanPath = normalizePath(file.path);
+  const stem = cleanPath.replace(/\.md$/i, '');
+  const base = typeof file.basename === 'string' ? file.basename : stem.split('/').pop() || '';
+  return /\.md$/i.test(base) ? `[[${cleanPath}]]` : `[[${stem}]]`;
+}
+
+function resolveRelativePath(rawTarget, fromPath = '') {
+  const cleanTarget = String(rawTarget || '').replace(/\\/g, '/').trim();
+  if (!cleanTarget) return null;
+  const cleanFrom = normalizePath(fromPath || '');
+  const baseParts = cleanFrom && cleanFrom.includes('/') ? cleanFrom.split('/').slice(0, -1) : [];
+  const stack = cleanTarget.startsWith('/') ? [] : [...baseParts];
+  for (const part of cleanTarget.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (stack.length === 0) return null;
+      stack.pop();
+      continue;
+    }
+    stack.push(part);
+  }
+  return stack.length ? normalizePath(stack.join('/')) : null;
 }
 
 function unescapeWikilinkPath(value) {
@@ -1137,10 +1198,27 @@ module.exports = class Capture extends Plugin {
     return isMarkdownFile(file) ? this.app.metadataCache.getFileCache(file)?.frontmatter || {} : {};
   }
 
-  async readProperties(file) {
+  async readProperties(file, { strict = false } = {}) {
     if (!isMarkdownFile(file)) return {};
+    let text;
     try {
-      const text = await this.app.vault.read(file);
+      text = await this.app.vault.read(file);
+    } catch (error) {
+      if (strict) {
+        throw new Error(
+          `Could not read "${file.path}" reliably: ${error?.message || String(error)}`,
+        );
+      }
+      return this.app.metadataCache.getFileCache(file)?.frontmatter || {};
+    }
+    if (strict) {
+      const parsed = this.parseExpandNoteContent(text);
+      if (!parsed.ok) {
+        throw new Error(`Could not parse frontmatter in "${file.path}": ${parsed.error}`);
+      }
+      return parsed.props;
+    }
+    try {
       const header = text.replace(/^\uFEFF/, '').match(FRONTMATTER);
       return header ? parseYaml(header[1] || '') || {} : {};
     } catch {
@@ -1160,20 +1238,43 @@ module.exports = class Capture extends Plugin {
   resolveLinkFile(value, fromPath = '') {
     const target = wikilinkTarget(value);
     if (!target) return null;
-    const clean = normalizePath(unescapeWikilinkPath(target));
-    const noExt = clean.replace(/\.md$/i, '');
-    const hasPath = noExt.includes('/');
+    const raw = unescapeWikilinkPath(target);
+    if (!raw || raw === '.' || raw === '..' || raw.endsWith('/')) return null;
+    const isExplicitRelative =
+      raw === '.' || raw === '..' || raw.startsWith('./') || raw.startsWith('../');
     const mdFiles = this.app.vault.getMarkdownFiles();
 
-    if (hasPath) {
+    const matchExactVaultPath = vaultRel => {
+      const clean = normalizePath(vaultRel);
+      if (!clean) return null;
       const candidate = clean.toLowerCase().endsWith('.md') ? clean : `${clean}.md`;
       const byPath = this.app.vault.getAbstractFileByPath(candidate);
       if (isMarkdownFile(byPath)) return byPath;
-      const lowerNoExt = noExt.toLowerCase();
+      const lowerNoExt = clean.replace(/\.md$/i, '').toLowerCase();
       const matches = mdFiles.filter(
         f => normalizePath(f.path).replace(/\.md$/i, '').toLowerCase() === lowerNoExt,
       );
       return matches.length === 1 ? matches[0] : null;
+    };
+
+    if (isExplicitRelative) {
+      const resolvedRel = resolveRelativePath(raw, fromPath);
+      return resolvedRel ? matchExactVaultPath(resolvedRel) : null;
+    }
+
+    const clean = resolveRelativePath(raw, '');
+    if (!clean) return null;
+    const noExt = clean.replace(/\.md$/i, '');
+
+    if (noExt.includes('/')) {
+      const exact = matchExactVaultPath(clean);
+      if (exact) return exact;
+      const lowerNoExt = noExt.toLowerCase();
+      const suffixMatches = mdFiles.filter(f => {
+        const fNoExt = normalizePath(f.path).replace(/\.md$/i, '').toLowerCase();
+        return fNoExt === lowerNoExt || fNoExt.endsWith(`/${lowerNoExt}`);
+      });
+      return suffixMatches.length === 1 ? suffixMatches[0] : null;
     }
 
     const baseLower = noExt.toLowerCase();
@@ -1202,37 +1303,32 @@ module.exports = class Capture extends Plugin {
     return typeof num === 'number' && Number.isInteger(num) && num > 0 ? num : null;
   }
 
-  async nextSessionNumber(courseFile, excludePath = '') {
-    if (!isMarkdownFile(courseFile)) return 1;
-    let maxNo = 0;
+  async collectCourseSessionNumbers(courseFile, excludePath = '') {
+    if (!isMarkdownFile(courseFile)) return [];
+    const numbers = [];
     for (const file of this.app.vault.getMarkdownFiles()) {
       if (!file.path.startsWith(`${SESSIONS_FOLDER}/`)) continue;
       if (excludePath && file.path === excludePath) continue;
-      const props = await this.readProperties(file);
+      const props = await this.readProperties(file, { strict: true });
       if (props.type !== 'session') continue;
       const courses = toStringList(props.course);
       if (!courses.some(entry => this.linksMatchCourse(entry, courseFile, file.path))) continue;
       const num = this.parsePositiveSessionNo(props.session_no);
-      if (num !== null) {
-        maxNo = Math.max(maxNo, num);
-      }
+      if (num !== null) numbers.push(num);
     }
-    return maxNo + 1;
+    return numbers;
+  }
+
+  async nextSessionNumber(courseFile, excludePath = '') {
+    if (!isMarkdownFile(courseFile)) return 1;
+    const numbers = await this.collectCourseSessionNumbers(courseFile, excludePath);
+    return numbers.reduce((maxNo, num) => Math.max(maxNo, num), 0) + 1;
   }
 
   async hasOtherSessionWithNumber(courseFile, targetNo, excludePath = '') {
     if (!isMarkdownFile(courseFile) || targetNo === null) return false;
-    for (const file of this.app.vault.getMarkdownFiles()) {
-      if (!file.path.startsWith(`${SESSIONS_FOLDER}/`)) continue;
-      if (excludePath && file.path === excludePath) continue;
-      const props = await this.readProperties(file);
-      if (props.type !== 'session') continue;
-      const courses = toStringList(props.course);
-      if (!courses.some(entry => this.linksMatchCourse(entry, courseFile, file.path))) continue;
-      const num = this.parsePositiveSessionNo(props.session_no);
-      if (num === targetNo) return true;
-    }
-    return false;
+    const numbers = await this.collectCourseSessionNumbers(courseFile, excludePath);
+    return numbers.includes(targetNo);
   }
 
   async choose(items, label) {
@@ -1344,15 +1440,24 @@ module.exports = class Capture extends Plugin {
     return isMarkdownFile(chosen) ? chosen : null;
   }
 
-  async resolveCourseFromProperty(rawCourse, fromPath = '') {
+  async resolveCourseFromProperty(rawCourse, fromPath = '', { rejectMultiple = false } = {}) {
     const coursePrefix = `${K.course.folder}/`;
+    const found = new Map();
     for (const entry of toStringList(rawCourse)) {
       const target = this.resolveLinkFile(entry, fromPath);
       if (!isMarkdownFile(target) || !target.path.startsWith(coursePrefix)) continue;
-      const props = await this.readProperties(target);
-      if (props.type === 'course') return target;
+      const props = await this.readProperties(target, { strict: rejectMultiple });
+      if (props.type === 'course') {
+        if (!found.has(target.path)) found.set(target.path, target);
+        if (!rejectMultiple) return target;
+      }
     }
-    return null;
+    if (rejectMultiple && found.size > 1) {
+      throw new Error(
+        'Session contains multiple distinct valid course links; keep only one course link before expanding.',
+      );
+    }
+    return found.values().next().value || null;
   }
 
   async validateCourseFile(courseFile) {
@@ -1362,7 +1467,7 @@ module.exports = class Capture extends Plugin {
     if (!(await this.pathExists(courseFile.path))) {
       throw new Error(`Course not found: ${courseFile.path}`);
     }
-    const props = await this.readProperties(courseFile);
+    const props = await this.readProperties(courseFile, { strict: true });
     if (props.type !== 'course') {
       throw new Error(`Note is no longer a course: ${courseFile.path}`);
     }
@@ -1748,13 +1853,41 @@ module.exports = class Capture extends Plugin {
       rawDate === null ||
       (typeof rawDate === 'string' && rawDate.trim() === '')
     ) {
-      return { ok: true, missing: true, iso: '' };
+      return { ok: true, missing: true, iso: '', rawValue: '' };
     }
     const iso = isoDateValue(rawDate);
     if (!iso) {
       return { ok: false, error: 'Invalid "date" property; expected YYYY-MM-DD.' };
     }
-    return { ok: true, missing: false, iso };
+    return { ok: true, missing: false, iso, rawValue: preservedDateValue(rawDate, iso) };
+  }
+
+  assertExpandTargetUnchanged(file, snapshotPath, parsedProps, expectedType) {
+    if (
+      !isMarkdownFile(file) ||
+      file.path !== snapshotPath ||
+      this.isProtectedExpandPath(file.path) ||
+      isSystemOrDashboard(file)
+    ) {
+      throw new Error('Note was moved or became protected concurrently; please run Expand Note again.');
+    }
+    const liveRawType = parsedProps?.type;
+    let liveTypeNorm = '';
+    if (liveRawType !== undefined && liveRawType !== null && String(liveRawType).trim() !== '') {
+      if (typeof liveRawType !== 'string') {
+        throw new Error('Note was modified concurrently (invalid type).');
+      }
+      liveTypeNorm = liveRawType.trim().toLowerCase();
+      if (PROTECTED_TYPES.has(liveTypeNorm)) {
+        throw new Error('Note was modified concurrently to a protected type.');
+      }
+      if (!resolveKind(liveTypeNorm)) {
+        throw new Error('Note was modified concurrently (unknown type).');
+      }
+    }
+    if (liveTypeNorm !== expectedType) {
+      throw new Error('Note type changed concurrently; please run Expand Note again.');
+    }
   }
 
   extractH1Stem(body) {
@@ -1839,7 +1972,9 @@ module.exports = class Capture extends Plugin {
       let courseFile = null;
       let snapshotCourseKey = '';
       if (kind === 'session') {
-        courseFile = await this.resolveCourseFromProperty(parsed.props.course, snapshotPath);
+        courseFile = await this.resolveCourseFromProperty(parsed.props.course, snapshotPath, {
+          rejectMultiple: true,
+        });
         if (courseFile) {
           snapshotCourseKey = courseFile.path;
         } else {
@@ -1867,9 +2002,12 @@ module.exports = class Capture extends Plugin {
         }
 
         let sessionNo = 1;
+        let existingNo = null;
         if (kind === 'session') {
           await this.validateCourseFile(courseFile);
-          const preCourse = await this.resolveCourseFromProperty(preWriteParsed.props.course, file.path);
+          const preCourse = await this.resolveCourseFromProperty(preWriteParsed.props.course, file.path, {
+            rejectMultiple: true,
+          });
           if (snapshotCourseKey) {
             if (!preCourse || preCourse.path !== snapshotCourseKey) {
               throw new Error('Course property changed concurrently; please run Expand Note again.');
@@ -1878,7 +2016,7 @@ module.exports = class Capture extends Plugin {
             throw new Error('Course property changed concurrently; please run Expand Note again.');
           }
 
-          const existingNo = this.parsePositiveSessionNo(preWriteParsed.props.session_no);
+          existingNo = this.parsePositiveSessionNo(preWriteParsed.props.session_no);
           if (preCourse && preCourse.path === courseFile.path && existingNo !== null) {
             const taken = await this.hasOtherSessionWithNumber(courseFile, existingNo, file.path);
             sessionNo = taken ? await this.nextSessionNumber(courseFile, file.path) : existingNo;
@@ -1897,37 +2035,17 @@ module.exports = class Capture extends Plugin {
 
         const today = localDate();
         await this.app.fileManager.processFrontMatter(file, fm => {
-          if (
-            file.path !== snapshotPath ||
-            this.isProtectedExpandPath(file.path) ||
-            isSystemOrDashboard(file)
-          ) {
-            throw new Error('Note was moved or became protected concurrently; please run Expand Note again.');
-          }
-
-          const liveRawType = fm.type;
-          let liveTypeNorm = '';
-          if (liveRawType !== undefined && liveRawType !== null && String(liveRawType).trim() !== '') {
-            if (typeof liveRawType !== 'string') {
-              throw new Error('Note was modified concurrently (invalid type).');
-            }
-            liveTypeNorm = liveRawType.trim().toLowerCase();
-            if (PROTECTED_TYPES.has(liveTypeNorm)) {
-              throw new Error('Note was modified concurrently to a protected type.');
-            }
-            if (!resolveKind(liveTypeNorm)) {
-              throw new Error('Note was modified concurrently (unknown type).');
-            }
-          }
-          if (liveTypeNorm !== snapshotTypeNorm) {
-            throw new Error('Note type changed concurrently; please run Expand Note again.');
-          }
+          this.assertExpandTargetUnchanged(file, snapshotPath, fm, snapshotTypeNorm);
 
           const fmDateCheck = this.validateExpandDate(fm.date);
           if (!fmDateCheck.ok) {
             throw new Error(fmDateCheck.error);
           }
-          if (fmDateCheck.missing !== snapshotDateCheck.missing || fmDateCheck.iso !== snapshotDateCheck.iso) {
+          if (
+            fmDateCheck.missing !== snapshotDateCheck.missing ||
+            fmDateCheck.iso !== snapshotDateCheck.iso ||
+            fmDateCheck.rawValue !== snapshotDateCheck.rawValue
+          ) {
             throw new Error('Note date changed concurrently; please run Expand Note again.');
           }
 
@@ -1943,6 +2061,17 @@ module.exports = class Capture extends Plugin {
             ) {
               throw new Error('Course property changed concurrently; please run Expand Note again.');
             }
+            const normalizeSessionNoToken = val => {
+              if (val === undefined || val === null) return '';
+              if (typeof val === 'string') return val.trim();
+              return val;
+            };
+            const liveSessionNoRaw = normalizeSessionNoToken(fm.session_no);
+            const preSessionNoRaw = normalizeSessionNoToken(preWriteParsed.props.session_no);
+            const liveSessionNo = this.parsePositiveSessionNo(fm.session_no);
+            if (liveSessionNo !== existingNo || liveSessionNoRaw !== preSessionNoRaw) {
+              throw new Error('Session number changed concurrently; please run Expand Note again.');
+            }
           }
 
           const effectiveDate = fmDateCheck.iso || today;
@@ -1955,7 +2084,7 @@ module.exports = class Capture extends Plugin {
           }
 
           fm.type = spec.type;
-          fm.date = effectiveDate;
+          fm.date = fmDateCheck.rawValue || today;
           if (fm.date_shamsi !== computedShamsi) {
             fm.date_shamsi = computedShamsi;
           }
@@ -1972,14 +2101,24 @@ module.exports = class Capture extends Plugin {
           normalizeStatus(fm, kind, templateProps);
         });
 
+        let expectedMutatedText = '';
         await this.app.vault.process(file, text => {
+          const liveParsed = this.parseExpandNoteContent(text);
+          if (!liveParsed.ok) {
+            throw new Error(liveParsed.error);
+          }
+          this.assertExpandTargetUnchanged(file, snapshotPath, liveParsed.props, spec.type);
           const clean = text.replace(/^\uFEFF/, '');
           const headerMatch = clean.match(FRONTMATTER);
           const header = headerMatch ? headerMatch[0] : '';
           const body = headerMatch ? clean.slice(header.length) : clean;
           const mergedBody = this.mergeTemplateBody(body, templateBody, targetBasename);
-          return header + mergedBody;
+          expectedMutatedText = header + mergedBody;
+          return expectedMutatedText;
         });
+
+        const preFolderProps = await this.readProperties(file, { strict: true });
+        this.assertExpandTargetUnchanged(file, snapshotPath, preFolderProps, spec.type);
 
         const shouldMoveToKindFolder = inInbox || !hadValidType;
         const destFolder = shouldMoveToKindFolder
@@ -2002,11 +2141,41 @@ module.exports = class Capture extends Plugin {
           });
         }
 
+        const preRenameProps = await this.readProperties(file, { strict: true });
+        this.assertExpandTargetUnchanged(file, snapshotPath, preRenameProps, spec.type);
+
         if (finalPath !== file.path) {
           try {
             await this.app.fileManager.renameFile(file, finalPath);
           } catch (renameErr) {
-            const msg = `Expanded note updated, but moving file to ${finalPath} failed: ${renameErr?.message || String(renameErr)}`;
+            let msg = `Expanded note updated, but moving file to ${finalPath} failed: ${renameErr?.message || String(renameErr)}`;
+            if (!hadValidType) {
+              try {
+                let restored = false;
+                let skippedForEdit = false;
+                await this.app.vault.process(file, currentText => {
+                  if (
+                    !isMarkdownFile(file) ||
+                    file.path !== snapshotPath ||
+                    this.isProtectedExpandPath(file.path) ||
+                    isSystemOrDashboard(file) ||
+                    currentText !== expectedMutatedText
+                  ) {
+                    skippedForEdit = true;
+                    return currentText;
+                  }
+                  restored = true;
+                  return preWriteText;
+                });
+                if (restored) {
+                  msg = `Moving file to ${finalPath} failed (${renameErr?.message || String(renameErr)}); restored original note content.`;
+                } else if (skippedForEdit) {
+                  msg = `Expanded note updated, but moving file to ${finalPath} failed (${renameErr?.message || String(renameErr)}); kept modified content because the note changed concurrently.`;
+                }
+              } catch (rollbackErr) {
+                msg = `Expanded note updated, but moving file to ${finalPath} failed (${renameErr?.message || String(renameErr)}); rollback also failed: ${rollbackErr?.message || String(rollbackErr)}`;
+              }
+            }
             new Notice(msg);
             throw new Error(msg);
           }

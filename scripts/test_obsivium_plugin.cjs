@@ -2686,3 +2686,491 @@ test('ivium-dates Fill Dual Dates normalizes Persian/slash date_shamsi, adds can
   const noteBad = env.app.vault.getAbstractFileByPath('40 Knowledge/InvalidDate.md');
   await assert.rejects(() => dates.completeDate(noteBad), /valid YYYY-MM-DD/i);
 });
+
+test('Web Clipper noteNameFormat strips trailing lone UTF-16 high surrogate after slice:0,60 before safe_name', () => {
+  const clipperPath = path.join(REPO_ROOT, 'web-clipper-inbox.json');
+  const rawBytes = fs.readFileSync(clipperPath);
+  const rawText = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
+  assert.equal(rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf, false);
+  assert.equal(rawBytes.includes(0x0d), false);
+
+  const parsed = JSON.parse(rawText);
+  assert.equal(parsed.behavior, 'create');
+  const format = parsed.noteNameFormat;
+  assert.match(format, /\|slice:0,60\|replace:\([^)]+\)\|safe_name\}\}$/);
+
+  // Simulate Knap filter pipeline from parsed.noteNameFormat
+  const match = format.match(/^\{\{title\|(.+)\}\}$/);
+  assert.ok(match);
+  const stages = [];
+  let cur = '';
+  let inQuotes = false;
+  let escaped = false;
+  let parenDepth = 0;
+  for (const ch of match[1]) {
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      cur += ch;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === '(') parenDepth++;
+      else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+      else if (ch === '|' && parenDepth === 0) {
+        stages.push(cur);
+        cur = '';
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur) stages.push(cur);
+
+  assert.equal(stages[2], 'slice:0,60');
+  assert.ok(stages[3].startsWith('replace:('));
+  assert.equal(stages[4], 'safe_name');
+
+  const unescapeKnapArg = raw =>
+    raw.replace(/\\(.)/g, (_, ch) => {
+      if (ch === 'n') return '\n';
+      if (ch === 'r') return '\r';
+      if (ch === 't') return '\t';
+      if (ch === '\\' || ch === '"' || ch === "'") return ch;
+      return `\\${ch}`;
+    });
+
+  const parseReplacePairs = spec => {
+    const inner = spec.slice('replace:('.length, -1);
+    const pairs = [];
+    let i = 0;
+    const readQuoted = () => {
+      assert.equal(inner[i], '"');
+      i++;
+      let out = '';
+      while (i < inner.length) {
+        if (inner[i] === '\\' && i + 1 < inner.length) {
+          out += inner[i] + inner[i + 1];
+          i += 2;
+          continue;
+        }
+        if (inner[i] === '"') {
+          i++;
+          return unescapeKnapArg(out);
+        }
+        out += inner[i++];
+      }
+      throw new Error('Unterminated quoted string in replace filter');
+    };
+    while (i < inner.length) {
+      const search = readQuoted();
+      assert.equal(inner[i++], ':');
+      const replacement = readQuoted();
+      pairs.push([search, replacement]);
+      if (inner[i] === ',') i++;
+    }
+    return pairs;
+  };
+
+  const runPipeline = inputTitle => {
+    let val = inputTitle;
+    for (const stage of stages) {
+      if (stage === 'trim') {
+        val = val.trim();
+      } else if (stage.startsWith('slice:')) {
+        const [start, end] = stage.slice('slice:'.length).split(',').map(Number);
+        val = val.slice(start, end);
+      } else if (stage.startsWith('replace:(')) {
+        for (const [search, replacement] of parseReplacePairs(stage)) {
+          const regexMatch = search.match(/^\/([\s\S]+)\/([gimsuy]*)$/);
+          if (regexMatch) {
+            val = val.replace(new RegExp(regexMatch[1], regexMatch[2]), replacement);
+          } else {
+            val = val.split(search).join(replacement);
+          }
+        }
+      } else if (stage === 'safe_name') {
+        val = val.replace(/[<>:"/\\|?*#^\[\]]/g, '').trim();
+      }
+    }
+    return val;
+  };
+
+  const splitEmojiResult = runPipeline(`${'a'.repeat(59)}😀`);
+  assert.equal(splitEmojiResult, 'a'.repeat(59));
+  assert.doesNotThrow(() => encodeURIComponent(splitEmojiResult));
+
+  const intactEmojiResult = runPipeline(`${'a'.repeat(58)}😀`);
+  assert.equal(intactEmojiResult, `${'a'.repeat(58)}😀`);
+  assert.doesNotThrow(() => encodeURIComponent(intactEmojiResult));
+
+  assert.equal(runPipeline('  CON.md  '), '_CON.md');
+  assert.equal(runPipeline('C# Basics'), 'C Sharp Basics');
+});
+
+test('Fill Dual Dates and Expand Note preserve valid ISO date-time timestamps while rejecting invalid ones', async () => {
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '.obsidian/daily-notes.json': JSON.stringify({
+      folder: '10 Daily',
+      format: 'YYYY-MM-DD',
+      template: '99 System/Templates/07 Daily',
+    }),
+    '10 Daily/2026-03-21.md':
+      '---\ntype: daily\ndate: 2026-03-21T14:37:00\ndate_shamsi: ""\naliases: []\n---\n# 2026-03-21\n',
+    '10 Daily/2026-03-22.md':
+      '---\ntype: daily\ndate: 2026-03-21T14:37:00\ndate_shamsi: ""\n---\n',
+    '40 Knowledge/Timestamped.md':
+      '---\ntype: knowledge\ndate: 2026-03-21T14:37:00\ndate_shamsi: ""\n---\nBody\n',
+    '00 Inbox/ClippedTimestamp.md':
+      '---\ntype: source\nsource_type: article\nstatus: to-read\ndate: 2026-03-21T14:37:00\ndate_shamsi: ""\n---\nBody\n',
+    '40 Knowledge/BadTimestamp.md':
+      '---\ntype: knowledge\ndate: 2026-03-21T25:00:00\ndate_shamsi: ""\n---\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles });
+  const { Exported: DatesPlugin } = loadModuleWithMocks(DATES_JS_PATH, { obsidian: env.obsidian });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+
+  const dates = new DatesPlugin(env.app, {});
+  await dates.onload();
+  const capture = new CapturePlugin(env.app, {});
+  capture.onload();
+
+  const readFm = p => mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get(p)).frontmatter);
+
+  // 1) Fill Dual Dates preserves timestamp on non-daily note
+  const tsNote = env.app.vault.getAbstractFileByPath('40 Knowledge/Timestamped.md');
+  await dates.completeDate(tsNote);
+  assert.equal(readFm(tsNote.path).date, '2026-03-21T14:37:00');
+  assert.equal(readFm(tsNote.path).date_shamsi, '1405-01-01');
+
+  // Idempotent re-run performs zero additional processFrontMatter writes
+  const callsBefore = env.state.processFrontMatterCalls.length;
+  await dates.completeDate(tsNote);
+  assert.equal(env.state.processFrontMatterCalls.length, callsBefore);
+  assert.equal(readFm(tsNote.path).date, '2026-03-21T14:37:00');
+
+  // 2) Fill Dual Dates preserves timestamp on Daily note while validating date portion against filename
+  const dailyTs = env.app.vault.getAbstractFileByPath('10 Daily/2026-03-21.md');
+  await dates.completeDate(dailyTs);
+  assert.equal(readFm(dailyTs.path).date, '2026-03-21T14:37:00');
+  assert.equal(readFm(dailyTs.path).date_shamsi, '1405-01-01');
+  assert.deepEqual(readFm(dailyTs.path).aliases, ['1405-01-01']);
+
+  const dailyBadTs = env.app.vault.getAbstractFileByPath('10 Daily/2026-03-22.md');
+  await assert.rejects(() => dates.completeDate(dailyBadTs), /does not match the daily note filename/i);
+
+  const badTs = env.app.vault.getAbstractFileByPath('40 Knowledge/BadTimestamp.md');
+  await assert.rejects(() => dates.completeDate(badTs), /valid YYYY-MM-DD/i);
+
+  // 3) Expand Note also preserves valid ISO timestamp while setting date_shamsi
+  env.state.pickedValue = 'source';
+  const clipTs = env.app.vault.getAbstractFileByPath('00 Inbox/ClippedTimestamp.md');
+  await capture.expand(clipTs);
+  assert.equal(clipTs.path, '50 Library/ClippedTimestamp.md');
+  assert.equal(readFm(clipTs.path).date, '2026-03-21T14:37:00');
+  assert.equal(readFm(clipTs.path).date_shamsi, '1405-01-01');
+
+  // Invalid timestamp rejected by Expand Note
+  assert.equal(await capture.expand(badTs), null);
+});
+
+test('toVaultWikilink, resolveLinkFile, and Session numbering distinguish AI.md vs AI.md.md and resolve relative & suffix course links', async () => {
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '30 Areas/University/Courses/AI.md': '---\ntype: course\nstatus: active\n---\n# AI\n',
+    '30 Areas/University/Courses/AI.md.md': '---\ntype: course\nstatus: active\n---\n# AI.md\n',
+    '30 Areas/University/Courses/T4 - Algorithms.md': '---\ntype: course\nstatus: active\n---\n# T4 - Algorithms\n',
+    '30 Areas/University/Sessions/AI S1.md':
+      '---\ntype: session\ncourse: "[[../Courses/AI]]"\nsession_no: 2\n---\n',
+    '30 Areas/University/Sessions/AI S2.md':
+      '---\ntype: session\ncourse: "[[Courses/AI]]"\nsession_no: 4\n---\n',
+    '30 Areas/University/Sessions/AI-md S1.md':
+      '---\ntype: session\ncourse: "[[30 Areas/University/Courses/AI.md.md]]"\nsession_no: 7\n---\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  const aiFile = env.app.vault.getAbstractFileByPath('30 Areas/University/Courses/AI.md');
+  const aiMdFile = env.app.vault.getAbstractFileByPath('30 Areas/University/Courses/AI.md.md');
+
+  // 1) toVaultWikilink preserves trailing .md when basename ends in .md
+  assert.equal(CapturePlugin.toVaultWikilink(aiFile), '[[30 Areas/University/Courses/AI]]');
+  assert.equal(CapturePlugin.toVaultWikilink(aiMdFile), '[[30 Areas/University/Courses/AI.md.md]]');
+
+  // 2) Link resolution distinguishes AI.md vs AI.md.md
+  assert.equal(
+    plugin.resolveLinkFile('[[30 Areas/University/Courses/AI.md]]', '30 Areas/University/Sessions/AI S1.md')?.path,
+    '30 Areas/University/Courses/AI.md',
+  );
+  assert.equal(
+    plugin.resolveLinkFile('[[30 Areas/University/Courses/AI.md.md]]', '30 Areas/University/Sessions/AI S1.md')?.path,
+    '30 Areas/University/Courses/AI.md.md',
+  );
+  assert.equal(
+    plugin.resolveLinkFile('[[AI.md]]', '30 Areas/University/Sessions/AI S1.md')?.path,
+    '30 Areas/University/Courses/AI.md',
+  );
+  assert.equal(
+    plugin.resolveLinkFile('[[AI.md.md]]', '30 Areas/University/Sessions/AI S1.md')?.path,
+    '30 Areas/University/Courses/AI.md.md',
+  );
+
+  // 3) Relative (../Courses/AI) and unique suffix (Courses/AI) course resolution
+  assert.equal(
+    plugin.resolveLinkFile('[[../Courses/AI]]', '30 Areas/University/Sessions/AI S1.md')?.path,
+    '30 Areas/University/Courses/AI.md',
+  );
+  assert.equal(
+    plugin.resolveLinkFile('[[../Courses/AI.md.md]]', '30 Areas/University/Sessions/AI S1.md')?.path,
+    '30 Areas/University/Courses/AI.md.md',
+  );
+  assert.equal(
+    plugin.resolveLinkFile('[[Courses/AI]]', '30 Areas/University/Sessions/AI S2.md')?.path,
+    '30 Areas/University/Courses/AI.md',
+  );
+  assert.equal(
+    plugin.resolveLinkFile('[[Courses/AI.md.md]]', '30 Areas/University/Sessions/AI S2.md')?.path,
+    '30 Areas/University/Courses/AI.md.md',
+  );
+  // Escaping vault root fails safely
+  assert.equal(
+    plugin.resolveLinkFile('[[../../../../../Courses/AI]]', '30 Areas/University/Sessions/AI S1.md'),
+    null,
+  );
+
+  // 4) Session numbering keeps AI.md and AI.md.md separate and counts relative/suffix links
+  assert.equal(await plugin.nextSessionNumber(aiFile), 5);
+  assert.equal(await plugin.nextSessionNumber(aiMdFile), 8);
+
+  // Creating a session from AI.md.md writes [[30 Areas/University/Courses/AI.md.md]] and session_no: 8
+  env.state.promptedTitle = initial => initial;
+  const createdMdSess = await plugin.request('session', aiMdFile.path);
+  const createdMdFm = mockParseYaml(
+    mockGetFrontMatterInfo(env.state.contents.get(createdMdSess.path)).frontmatter,
+  );
+  assert.equal(createdMdFm.course, '[[30 Areas/University/Courses/AI.md.md]]');
+  assert.equal(createdMdFm.session_no, 8);
+
+  // 5) Strict ambiguity rejection when multiple files match suffix [[Courses/AI]]
+  const dupCourse = new env.TFile('Archive/Courses/AI.md');
+  env.state.files.set(dupCourse.path, dupCourse);
+  env.state.contents.set(dupCourse.path, '---\ntype: course\nstatus: archived\n---\n');
+  assert.equal(
+    plugin.resolveLinkFile('[[Courses/AI]]', '30 Areas/University/Sessions/AI S2.md'),
+    null,
+  );
+  // Explicit source-relative link still resolves unambiguously
+  assert.equal(
+    plugin.resolveLinkFile('[[../Courses/AI]]', '30 Areas/University/Sessions/AI S1.md')?.path,
+    '30 Areas/University/Courses/AI.md',
+  );
+});
+
+test('Authoritative Session numbering aborts on sibling read/parse failure without stale MetadataCache fallback', async () => {
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '30 Areas/University/Courses/T4 - AI.md': '---\ntype: course\nstatus: active\n---\n',
+    '30 Areas/University/Sessions/S1.md':
+      '---\ntype: session\ncourse: "[[30 Areas/University/Courses/T4 - AI]]"\nsession_no: 5\n---\n',
+    '30 Areas/University/Sessions/Unreadable.md':
+      '---\ntype: session\ncourse: "[[30 Areas/University/Courses/T4 - AI]]"\nsession_no: 9\n---\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, initialFiles });
+  const courseFile = env.app.vault.getAbstractFileByPath('30 Areas/University/Courses/T4 - AI.md');
+  const origRead = env.app.vault.read;
+  let failUnreadable = true;
+  env.app.vault.read = async f => {
+    if (failUnreadable && f.path === '30 Areas/University/Sessions/Unreadable.md') {
+      throw new Error('EIO: file locked by sync');
+    }
+    return origRead(f);
+  };
+
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  // Even though metadataCache has Unreadable.md cached, nextSessionNumber & hasOtherSessionWithNumber must abort
+  await assert.rejects(() => plugin.nextSessionNumber(courseFile), /could not read/i);
+  await assert.rejects(() => plugin.hasOtherSessionWithNumber(courseFile, 5), /could not read/i);
+
+  // Unclosed/invalid YAML in a sibling Session file must also abort
+  failUnreadable = false;
+  env.state.contents.set(
+    '30 Areas/University/Sessions/Unreadable.md',
+    '---\ntype: session\ncourse: "[[30 Areas/University/Courses/T4 - AI]]"\n',
+  );
+  await assert.rejects(() => plugin.nextSessionNumber(courseFile), /could not parse frontmatter/i);
+  await assert.rejects(() => plugin.hasOtherSessionWithNumber(courseFile, 5), /could not parse frontmatter/i);
+});
+
+test('Expand Note rejects multi-course Session, catches concurrent session_no mismatch, revalidates protected path & type, and rolls back failed untyped rename conditionally', async () => {
+  const notices = [];
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '30 Areas/University/Courses/T4 - AI.md': '---\ntype: course\nstatus: active\n---\n',
+    '30 Areas/University/Courses/T4 - Algos.md': '---\ntype: course\nstatus: active\n---\n',
+    '30 Areas/University/Sessions/MultiCourse.md':
+      '---\ntype: session\ncourse:\n  - "[[30 Areas/University/Courses/T4 - AI]]"\n  - "[[30 Areas/University/Courses/T4 - Algos]]"\nsession_no: 1\n---\nBody\n',
+    '30 Areas/University/Sessions/DupSameCourse.md':
+      '---\ntype: session\ncourse:\n  - "[[T4 - AI]]"\n  - "[[30 Areas/University/Courses/T4 - AI]]"\nsession_no: 2\n---\nBody\n',
+    '30 Areas/University/Sessions/RaceSessNo.md':
+      '---\ntype: session\ncourse: "[[30 Areas/University/Courses/T4 - AI]]"\nsession_no: 3\n---\nBody\n',
+    '00 Inbox/MoveToSystemDuringProcess.md': '---\ntype: knowledge\n---\nBody\n',
+    '00 Inbox/MoveToDailyDuringProcess.md': '---\ntype: knowledge\n---\nBody\n',
+    '00 Inbox/GuideDuringProcess.md': '---\ntype: knowledge\n---\nBody\n',
+    '00 Inbox/MoveBeforeRename.md': '---\ntype: knowledge\n---\nBody\n',
+    '00 Inbox/GuideBeforeRename.md': '---\ntype: knowledge\n---\nBody\n',
+    '40 Knowledge/LooseUntyped.md': 'Original untyped note content.\n',
+    '00 Inbox/UntypedEditedDuringRename.md': 'Original inbox note.\n',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, notices, initialFiles });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  // 1) Multi-course Session rejected before any write
+  const multiFile = env.app.vault.getAbstractFileByPath('30 Areas/University/Sessions/MultiCourse.md');
+  const multiBefore = env.state.contents.get(multiFile.path);
+  const pfmBefore = env.state.processFrontMatterCalls.length;
+  await assert.rejects(() => plugin.expand(multiFile), /multiple distinct valid course links/i);
+  assert.equal(env.state.contents.get(multiFile.path), multiBefore);
+  assert.equal(env.state.processFrontMatterCalls.length, pfmBefore);
+
+  // Duplicate links pointing to the SAME valid course still succeed
+  const dupSameFile = env.app.vault.getAbstractFileByPath('30 Areas/University/Sessions/DupSameCourse.md');
+  await plugin.expand(dupSameFile);
+  const dupSameFm = mockParseYaml(
+    mockGetFrontMatterInfo(env.state.contents.get(dupSameFile.path)).frontmatter,
+  );
+  assert.equal(dupSameFm.course, '[[30 Areas/University/Courses/T4 - AI]]');
+  assert.equal(dupSameFm.session_no, 2);
+
+  // 2) Concurrent session_no mismatch inside processFrontMatter throws
+  const raceSess = env.app.vault.getAbstractFileByPath('30 Areas/University/Sessions/RaceSessNo.md');
+  const origPFM = env.app.fileManager.processFrontMatter;
+  env.app.fileManager.processFrontMatter = async (f, fn) => {
+    if (f.path === '30 Areas/University/Sessions/RaceSessNo.md') {
+      const cur = env.state.contents.get(f.path);
+      env.state.contents.set(f.path, cur.replace('session_no: 3', 'session_no: 99'));
+    }
+    return origPFM(f, fn);
+  };
+  await assert.rejects(() => plugin.expand(raceSess), /session number changed concurrently/i);
+  assert.ok(env.state.contents.get(raceSess.path).includes('session_no: 99'));
+  env.app.fileManager.processFrontMatter = origPFM;
+
+  // 3) Protected path & live type revalidation inside vault.process()
+  const origProcess = env.app.vault.process;
+  env.state.pickedValue = 'knowledge';
+
+  const moveSysProc = env.app.vault.getAbstractFileByPath('00 Inbox/MoveToSystemDuringProcess.md');
+  env.app.vault.process = async (f, fn) => {
+    if (f.path === '00 Inbox/MoveToSystemDuringProcess.md') {
+      f._setPath('99 System/Sneaky.md');
+      env.state.files.set(f.path, f);
+      env.state.contents.set(f.path, env.state.contents.get('00 Inbox/MoveToSystemDuringProcess.md'));
+    }
+    return origProcess(f, fn);
+  };
+  await assert.rejects(() => plugin.expand(moveSysProc), /moved or became protected concurrently/i);
+  assert.equal(env.state.renameCalls.length, 0);
+
+  const moveDailyProc = env.app.vault.getAbstractFileByPath('00 Inbox/MoveToDailyDuringProcess.md');
+  env.app.vault.process = async (f, fn) => {
+    if (f.path === '00 Inbox/MoveToDailyDuringProcess.md') {
+      f._setPath('10 Daily/2026-12-14.md');
+      env.state.files.set(f.path, f);
+      env.state.contents.set(f.path, env.state.contents.get('00 Inbox/MoveToDailyDuringProcess.md'));
+    }
+    return origProcess(f, fn);
+  };
+  await assert.rejects(() => plugin.expand(moveDailyProc), /moved or became protected concurrently/i);
+  assert.equal(env.state.renameCalls.length, 0);
+
+  const guideProc = env.app.vault.getAbstractFileByPath('00 Inbox/GuideDuringProcess.md');
+  env.app.vault.process = async (f, fn) => {
+    if (f.path === '00 Inbox/GuideDuringProcess.md') {
+      env.state.contents.set(f.path, '---\ntype: guide\ndate: 2026-12-14\n---\nBody\n');
+    }
+    return origProcess(f, fn);
+  };
+  await assert.rejects(() => plugin.expand(guideProc), /protected type/i);
+  assert.equal(env.state.renameCalls.length, 0);
+  env.app.vault.process = origProcess;
+
+  // 4) Protected path & live type revalidation immediately before renameFile()
+  const origUnique = plugin.uniqueNotePath.bind(plugin);
+  const renameCountBeforePreRename = env.state.renameCalls.length;
+
+  const moveBeforeRename = env.app.vault.getAbstractFileByPath('00 Inbox/MoveBeforeRename.md');
+  plugin.uniqueNotePath = async (...args) => {
+    const res = await origUnique(...args);
+    if (args[2] === '00 Inbox/MoveBeforeRename.md') {
+      const content = env.state.contents.get(moveBeforeRename.path);
+      moveBeforeRename._setPath('99 System/MovedLate.md');
+      env.state.files.set(moveBeforeRename.path, moveBeforeRename);
+      env.state.contents.set(moveBeforeRename.path, content);
+    }
+    return res;
+  };
+  await assert.rejects(() => plugin.expand(moveBeforeRename), /moved or became protected concurrently/i);
+  assert.equal(env.state.renameCalls.length, renameCountBeforePreRename);
+
+  const guideBeforeRename = env.app.vault.getAbstractFileByPath('00 Inbox/GuideBeforeRename.md');
+  plugin.uniqueNotePath = async (...args) => {
+    const res = await origUnique(...args);
+    if (args[2] === '00 Inbox/GuideBeforeRename.md') {
+      env.state.contents.set(
+        guideBeforeRename.path,
+        '---\ntype: guide\ndate: 2026-12-14\n---\nBody\n',
+      );
+    }
+    return res;
+  };
+  await assert.rejects(() => plugin.expand(guideBeforeRename), /protected type/i);
+  assert.equal(env.state.renameCalls.length, renameCountBeforePreRename);
+  plugin.uniqueNotePath = origUnique;
+
+  // 5) Failed-rename rollback on untyped note restores original content so retry moves cleanly
+  const origRename = env.app.fileManager.renameFile;
+  env.app.fileManager.renameFile = async () => {
+    throw new Error('Disk locked');
+  };
+  env.state.pickedValue = 'source';
+  const looseUntyped = env.app.vault.getAbstractFileByPath('40 Knowledge/LooseUntyped.md');
+  await assert.rejects(() => plugin.expand(looseUntyped), /Disk locked/);
+  assert.equal(looseUntyped.path, '40 Knowledge/LooseUntyped.md');
+  assert.equal(env.state.contents.get('40 Knowledge/LooseUntyped.md'), 'Original untyped note content.\n');
+
+  // Retrying after lock clears moves the untyped note cleanly to 50 Library/
+  env.app.fileManager.renameFile = origRename;
+  await plugin.expand(looseUntyped);
+  assert.equal(looseUntyped.path, '50 Library/LooseUntyped.md');
+
+  // 6) Failed-rename rollback skips restore if an intervening edit occurred after vault.process
+  const editedDuringRename = env.app.vault.getAbstractFileByPath('00 Inbox/UntypedEditedDuringRename.md');
+  env.app.fileManager.renameFile = async f => {
+    env.state.contents.set(f.path, `${env.state.contents.get(f.path)}\nUser intervening edit!\n`);
+    throw new Error('Disk locked');
+  };
+  env.state.pickedValue = 'knowledge';
+  await assert.rejects(() => plugin.expand(editedDuringRename), /changed concurrently/i);
+  assert.equal(
+    env.state.contents.get('00 Inbox/UntypedEditedDuringRename.md').includes('User intervening edit!'),
+    true,
+  );
+  env.app.fileManager.renameFile = origRename;
+});

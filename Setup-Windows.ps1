@@ -95,7 +95,8 @@ function Install-StagedPluginFiles {
     }
 
     $tempFiles = @{}
-    $swapped = $false
+    $swappedFiles = New-Object 'System.Collections.Generic.List[string]'
+    $retainBackup = $false
     try {
         foreach ($fileName in $FileNames) {
             $stageFile = Join-Path $StageDir $fileName
@@ -113,7 +114,7 @@ function Install-StagedPluginFiles {
             } else {
                 [System.IO.File]::Move($tmpDest, $destFile)
             }
-            $swapped = $true
+            $swappedFiles.Add($fileName) | Out-Null
             $tempFiles.Remove($fileName)
         }
 
@@ -122,8 +123,11 @@ function Install-StagedPluginFiles {
         }
         $null = Read-PluginManifest -Path (Join-Path $TargetDir 'manifest.json') -PluginId $PluginId
     } catch {
-        if ($swapped) {
-            foreach ($fileName in $FileNames) {
+        $originalError = $_
+        $rollbackFailures = New-Object 'System.Collections.Generic.List[string]'
+        if ($swappedFiles.Count -gt 0) {
+            for ($i = $swappedFiles.Count - 1; $i -ge 0; $i--) {
+                $fileName = $swappedFiles[$i]
                 $destFile = Join-Path $TargetDir $fileName
                 $backupFile = $backups[$fileName]
                 try {
@@ -133,9 +137,15 @@ function Install-StagedPluginFiles {
                         [System.IO.File]::Delete($destFile)
                     }
                 } catch {
-                    Write-Host ("Warning: Failed to roll back {0}: {1}" -f $destFile, $_.Exception.Message) -ForegroundColor Yellow
+                    $retainBackup = $true
+                    $rollbackFailures.Add(("{0} ({1})" -f $destFile, $_.Exception.Message)) | Out-Null
+                    Write-Host ("Error: Failed to roll back {0}: {1}" -f $destFile, $_.Exception.Message) -ForegroundColor Red
                 }
             }
+        }
+        if ($rollbackFailures.Count -gt 0) {
+            $retainBackup = $true
+            throw ("Failed to install {0} ({1}); rollback failed for: {2}. Backup directory retained at: {3}" -f $PluginId, $originalError.Exception.Message, ($rollbackFailures -join '; '), $BackupDir)
         }
         if (-not $targetDirExisted -and (Test-Path -LiteralPath $TargetDir -PathType Container)) {
             $remaining = @(Get-ChildItem -LiteralPath $TargetDir -Force -ErrorAction SilentlyContinue)
@@ -149,6 +159,9 @@ function Install-StagedPluginFiles {
             if ($tmpPath -and (Test-Path -LiteralPath $tmpPath -PathType Leaf)) {
                 Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
             }
+        }
+        if (-not $retainBackup -and (Test-Path -LiteralPath $BackupDir -PathType Container)) {
+            Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 }
@@ -164,6 +177,7 @@ New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
 $readyPluginIds = New-Object 'System.Collections.Generic.List[string]'
 $installedPlugins = New-Object 'System.Collections.Generic.List[object]'
 $failedPlugins    = New-Object 'System.Collections.Generic.List[object]'
+$retainedBackupDirs = New-Object 'System.Collections.Generic.List[string]'
 $communityPluginsError = $false
 
 Write-Host 'Starting OBSIVIUM Windows setup...' -ForegroundColor Cyan
@@ -176,6 +190,7 @@ try {
         $targetPluginDir = Join-Path $pluginsRoot $pluginId
         $targetManifest = Join-Path $targetPluginDir 'manifest.json'
         $targetMain = Join-Path $targetPluginDir 'main.js'
+        $backupDir = $null
 
         try {
             if (-not $Force -and
@@ -249,6 +264,12 @@ try {
             Write-Host ("Installed: {0} ({1}) v{2}" -f $pluginName, $pluginId, $pluginVersion) -ForegroundColor Green
         } catch {
             $errMsg = $_.Exception.Message
+            if ($backupDir -and (Test-Path -LiteralPath $backupDir -PathType Container)) {
+                $fullBackupDir = (Get-Item -LiteralPath $backupDir -Force).FullName
+                if (-not $retainedBackupDirs.Contains($fullBackupDir)) {
+                    $retainedBackupDirs.Add($fullBackupDir) | Out-Null
+                }
+            }
             Write-Host ("Error downloading or installing {0} ({1}): {2}" -f $displayName, $repo, $errMsg) -ForegroundColor Red
             $failedPlugins.Add([PSCustomObject]@{
                 Name  = $displayName
@@ -323,7 +344,15 @@ try {
     }
 } finally {
     if (Test-Path -LiteralPath $tempRoot) {
-        Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        if ($retainedBackupDirs.Count -eq 0) {
+            Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        } else {
+            foreach ($entry in @(Get-ChildItem -LiteralPath $tempRoot -Force -ErrorAction SilentlyContinue)) {
+                if (-not $retainedBackupDirs.Contains($entry.FullName)) {
+                    Remove-Item -LiteralPath $entry.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
     }
 }
 
@@ -357,6 +386,13 @@ if ($failedPlugins.Count -gt 0) {
         Write-Host ("  - {0} ({1})" -f $f.Name, $f.Repo)
     }
     Write-Host 'Tip: If GitHub is blocked, check your connection/VPN and re-run Start-Setup.bat.' -ForegroundColor Yellow
+}
+
+if ($retainedBackupDirs.Count -gt 0) {
+    Write-Host 'Retained plugin backup directories (restore manually):' -ForegroundColor Yellow
+    foreach ($dir in $retainedBackupDirs) {
+        Write-Host ("  - {0}" -f $dir) -ForegroundColor Yellow
+    }
 }
 
 if ($stignoreCopied) {

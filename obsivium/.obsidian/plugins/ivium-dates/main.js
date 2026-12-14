@@ -80,14 +80,54 @@ function frontmatter(text) {
   return result;
 }
 
+const ISO_DATE_TIME_RE =
+  /^(\d{4}-\d{2}-\d{2})(?:[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:[Zz]|([+-])(\d{2}):?(\d{2}))?)?$/;
+
+function validISOTimestamp(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  const match = trimmed.match(ISO_DATE_TIME_RE);
+  if (!match || !validISO(match[1]) || match[2] === undefined) return false;
+  const hh = Number(match[2]);
+  const mm = Number(match[3]);
+  const ss = match[4] === undefined ? 0 : Number(match[4]);
+  if (hh > 23 || mm > 59 || ss > 59) return false;
+  if (match[6] !== undefined) {
+    const oh = Number(match[6]);
+    const om = Number(match[7]);
+    if (oh > 23 || om > 59) return false;
+  }
+  return true;
+}
+
 function isoDateValue(value) {
   if (value instanceof Date) {
     return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : '';
   }
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
-  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}.*)?$/);
-  return match ? match[1] : trimmed;
+  if (validISO(trimmed)) return trimmed;
+  if (validISOTimestamp(trimmed)) return trimmed.slice(0, 10);
+  return '';
+}
+
+function preservedDateValue(raw, normalizedIso) {
+  if (raw instanceof Date && Number.isFinite(raw.getTime())) {
+    if (
+      raw.toISOString().slice(0, 10) === normalizedIso &&
+      (raw.getUTCHours() || raw.getUTCMinutes() || raw.getUTCSeconds() || raw.getUTCMilliseconds())
+    ) {
+      return raw;
+    }
+    return normalizedIso;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (validISOTimestamp(trimmed) && trimmed.slice(0, 10) === normalizedIso) {
+      return trimmed;
+    }
+  }
+  return normalizedIso;
 }
 
 function isDailyNote(file, dailyFolder = DAILY_FOLDER) {
@@ -230,8 +270,9 @@ class IVIUMDates extends Plugin {
           (!Array.isArray(original.aliases) ||
             original.aliases.length !== targetAliases.length ||
             original.aliases.some((item, idx) => item !== targetAliases[idx]));
+    const targetDate = preservedDateValue(original.date, dates.gregorian);
     if (
-      original.date === dates.gregorian &&
+      original.date === targetDate &&
       original.date_shamsi === dates.persian &&
       !aliasesNeedUpdate
     ) {
@@ -240,7 +281,8 @@ class IVIUMDates extends Plugin {
     await this.app.fileManager.processFrontMatter(file, fm => {
       const current = noteDate(file, fm, settings.folder);
       if (current !== iso) throw new Error('Date changed concurrently; please run again.');
-      if (fm.date !== current) fm.date = current;
+      const nextDate = preservedDateValue(fm.date, current);
+      if (fm.date !== nextDate) fm.date = nextDate;
       if (!replaceMismatched) {
         fillDates(fm, current);
       } else if (fm.date_shamsi !== dates.persian) {

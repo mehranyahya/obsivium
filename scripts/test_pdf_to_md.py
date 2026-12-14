@@ -5,14 +5,18 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import errno
+import http.server
 import io
 import json
 import os
 import sys
 import tempfile
+import threading
 import types as py_types
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -1052,7 +1056,8 @@ class PdfToMdTests(unittest.TestCase):
             "---\n\n"
             "# جزوه ریاضی ۱ — فصل اول\n\n"
             "Source PDF: [[90 Attachments/PDFs/جزوه ریاضی ۱ — فصل اول.pdf]]\n\n"
-            "## [[90 Attachments/PDFs/جزوه ریاضی ۱ — فصل اول.pdf#page=1|صفحه 1]]\n\nصفحه ۱\n",
+            "## [[90 Attachments/PDFs/جزوه ریاضی ۱ — فصل اول.pdf#page=1|صفحه 1]]\n\nصفحه ۱\n\n"
+            "## [[90 Attachments/PDFs/جزوه ریاضی ۱ — فصل اول.pdf#page=2|صفحه 2]]\n\nصفحه ۲\n",
             encoding="utf-8",
             newline="\n",
         )
@@ -1071,6 +1076,17 @@ class PdfToMdTests(unittest.TestCase):
         self.assertEqual(
             pdf_to_md.parse_frontmatter_related(final_text),
             ["[[T4 - Calculus]]", "[[T4 - Calculus - Session 01]]"],
+        )
+        _final_meta, _final_blocks, _final_lists, final_body = pdf_to_md.parse_frontmatter_document(
+            final_text,
+            strict=True,
+        )
+        self.assertEqual(
+            pdf_to_md.extract_persisted_page_numbers(
+                final_body,
+                pdf_to_md.escape_wikilink_path("90 Attachments/PDFs/جزوه ریاضی ۱ — فصل اول.pdf"),
+            ),
+            [1, 2, 3, 4],
         )
         self.assertNotIn(b"\r\n", dest.read_bytes())
         self.assertFalse(dest.read_bytes().startswith(b"\xef\xbb\xbf"))
@@ -1624,6 +1640,587 @@ class PdfToMdTests(unittest.TestCase):
         )
         self.assertNotEqual(code_gem_fail, 0)
         self.assertIn("GEMINI_API_KEY", err_gem_fail)
+
+    def test_cross_origin_redirect_blocking_and_unredirected_credentials(self) -> None:
+        req = pdf_to_md.build_authenticated_request(
+            "https://api.example.com/v1/chat/completions",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            credential_headers={"Authorization": "Bearer sec", "x-goog-api-key": "goog-sec"},
+        )
+        self.assertNotIn("Authorization", req.headers)
+        self.assertNotIn("x-goog-api-key", req.headers)
+        self.assertNotIn("X-goog-api-key", req.headers)
+        self.assertEqual(req.get_header("Authorization"), "Bearer sec")
+        self.assertEqual(req.get_header("X-goog-api-key"), "goog-sec")
+        self.assertEqual(req.unredirected_hdrs["Authorization"], "Bearer sec")
+        self.assertEqual(req.unredirected_hdrs["X-goog-api-key"], "goog-sec")
+
+        received_target_headers: list[dict[str, str]] = []
+        redirect_status_holder = [302]
+
+        class TargetHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                received_target_headers.append({k.lower(): v for k, v in self.headers.items()})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"choices":[{"message":{"content":"[[PAGE:1]]\\nTarget"}}]}')
+
+            def do_POST(self):
+                self.do_GET()
+
+            def log_message(self, *_args):
+                return
+
+        class RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                if length:
+                    self.rfile.read(length)
+                self.send_response(redirect_status_holder[0])
+                self.send_header("Location", f"http://127.0.0.1:{target_port}/leak")
+                self.end_headers()
+
+            def do_GET(self):
+                self.do_POST()
+
+            def log_message(self, *_args):
+                return
+
+        target_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+        target_port = target_server.server_address[1]
+        redirect_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        redirect_port = redirect_server.server_address[1]
+        t_target = threading.Thread(target=target_server.serve_forever, daemon=True)
+        t_redirect = threading.Thread(target=redirect_server.serve_forever, daemon=True)
+        t_target.start()
+        t_redirect.start()
+        try:
+            pdf_path = self.attachments / "redir.pdf"
+            pdf_path.write_bytes(b"%PDF-1.4\n")
+            for status in (301, 302, 303, 307, 308):
+                redirect_status_holder[0] = status
+                # 1) Direct opener test for both Authorization and x-goog-api-key across 301/302/303/307/308
+                opener = urllib.request.build_opener(pdf_to_md._SameOriginAuthRedirectHandler())
+                for cred_hdr in (
+                    {"Authorization": "Bearer secret-token"},
+                    {"x-goog-api-key": "goog-secret-token"},
+                ):
+                    r = pdf_to_md.build_authenticated_request(
+                        f"http://127.0.0.1:{redirect_port}/v1/chat/completions",
+                        data=b"{}",
+                        credential_headers=cred_hdr,
+                        method="GET" if status in (307, 308) else "POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        opener.open(r, timeout=5)
+                    self.assertEqual(ctx.exception.code, status)
+                    self.assertIn("cross-origin", str(ctx.exception.reason).lower())
+                    ctx.exception.close()
+
+            # 2) extract_chunk_with_openai blocks cross-origin 302 redirect and never hits target host
+            redirect_status_holder[0] = 302
+            with self.assertRaises(pdf_to_md.OpenAIHTTPError) as oai_ctx:
+                pdf_to_md.extract_chunk_with_openai(
+                    endpoint_url=f"http://127.0.0.1:{redirect_port}/v1/chat/completions",
+                    api_key="super-secret-key",
+                    pdf_path=pdf_path,
+                    chunk_bytes=b"%PDF-FAKE",
+                    start_page=1,
+                    end_page=1,
+                    total_pages=1,
+                    model="m",
+                    max_retries=0,
+                )
+            self.assertEqual(oai_ctx.exception.status_code, 302)
+            self.assertIn("cross-origin", str(oai_ctx.exception).lower())
+            self.assertEqual(received_target_headers, [])
+
+            # 3) Same-origin redirect strips unredirected credentials on redirected hop
+            same_origin_hops: list[dict[str, str]] = []
+
+            class SameOriginHandler(http.server.BaseHTTPRequestHandler):
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                    if length:
+                        self.rfile.read(length)
+                    self.send_response(302)
+                    self.send_header("Location", "/final")
+                    self.end_headers()
+
+                def do_GET(self):
+                    same_origin_hops.append({k.lower(): v for k, v in self.headers.items()})
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"choices":[{"message":{"content":"[[PAGE:1]]\\nSameOriginOK"}}]}')
+
+                def log_message(self, *_args):
+                    return
+
+            same_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SameOriginHandler)
+            same_port = same_server.server_address[1]
+            t_same = threading.Thread(target=same_server.serve_forever, daemon=True)
+            t_same.start()
+            try:
+                txt = pdf_to_md.extract_chunk_with_openai(
+                    endpoint_url=f"http://127.0.0.1:{same_port}/v1/chat/completions",
+                    api_key="same-origin-secret",
+                    pdf_path=pdf_path,
+                    chunk_bytes=b"%PDF-FAKE",
+                    start_page=1,
+                    end_page=1,
+                    total_pages=1,
+                    model="m",
+                    max_retries=0,
+                )
+                self.assertIn("SameOriginOK", txt)
+                self.assertEqual(len(same_origin_hops), 1)
+                self.assertNotIn("authorization", same_origin_hops[0])
+            finally:
+                same_server.shutdown()
+                same_server.server_close()
+        finally:
+            redirect_server.shutdown()
+            redirect_server.server_close()
+            target_server.shutdown()
+            target_server.server_close()
+
+    def test_strict_frontmatter_rejects_duplicate_keys_and_malformed_flow_structures(self) -> None:
+        dup_doc = (
+            "---\n"
+            "type: source\n"
+            "type: pdf-extract\n"
+            'source_pdf: "[[90 Attachments/PDFs/a.pdf]]"\n'
+            "---\n\nBody\n"
+        )
+        unclosed_map = "---\ntype: pdf-extract\nextra: {invalid: yaml\n---\n"
+        malformed_map = "---\ntype: pdf-extract\nextra: {invalid}\n---\n"
+        unclosed_seq = "---\ntype: pdf-extract\ntags: [a, b\n---\n"
+        mismatched = "---\ntype: pdf-extract\nextra: {a: [1}\n---\n"
+
+        for bad in (dup_doc, unclosed_map, malformed_map, unclosed_seq, mismatched):
+            with self.assertRaises(pdf_to_md.InvalidFrontmatterError):
+                pdf_to_md.parse_frontmatter_document(bad, strict=True)
+
+        bad_dest = self.output_dir / "dup-type.md"
+        bad_dest.write_text(dup_doc, encoding="utf-8", newline="\n")
+        with self.assertRaises(pdf_to_md.InvalidFrontmatterError):
+            pdf_to_md.verify_target_ownership(bad_dest, "[[90 Attachments/PDFs/a.pdf]]")
+
+        pdf_path = self.attachments / "dup-type.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4\n")
+        mods = _install_fake_modules({"dup-type.pdf": 1}, fake_client=_RecordingClient(lambda **_kw: ""))
+        code, _out, err = self._run_main(
+            [str(pdf_path), "--force"],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods,
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("Duplicate top-level YAML key", err)
+        self.assertEqual(bad_dest.read_text(encoding="utf-8"), dup_doc)
+
+    def test_standalone_page_markers_ignore_inline_code_and_fenced_blocks(self) -> None:
+        # Inline code span [[PAGE:2]] and prose mention must NOT be recognized as page 2
+        with self.assertRaises(pdf_to_md.ChunkValidationError):
+            pdf_to_md.format_chunk_markdown(
+                "[[PAGE:1]]\nUse `[[PAGE:2]]` inline or mention [[PAGE:2]] in prose.",
+                "90 Attachments/PDFs/a.pdf",
+                1,
+                2,
+            )
+
+        # Markers inside ``` and ~~~ code fences must NOT match, while real standalone marker outside DOES match
+        raw = (
+            "[[PAGE:1]]\n"
+            "Example backtick fence:\n"
+            "```markdown\n"
+            "[[PAGE:2]]\n"
+            "```\n"
+            "Example tilde fence:\n"
+            "~~~\n"
+            "[[PAGE:2]]\n"
+            "~~~\n"
+            "[[PAGE:2]]\n"
+            "Real page two content."
+        )
+        formatted = pdf_to_md.format_chunk_markdown(raw, "90 Attachments/PDFs/a.pdf", 1, 2)
+        self.assertEqual(formatted.count("## [[90 Attachments/PDFs/a.pdf#page=2|صفحه 2]]"), 1)
+        self.assertIn("```markdown\n[[PAGE:2]]\n```", formatted)
+        self.assertIn("~~~\n[[PAGE:2]]\n~~~", formatted)
+
+    def test_resume_rejects_missing_or_out_of_order_persisted_pages(self) -> None:
+        pdf_path = self.attachments / "gap-resume.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4\n")
+        sha = pdf_to_md.compute_file_sha256(pdf_path)
+        dest = self.output_dir / "gap-resume.md"
+
+        bad_bodies = [
+            # Missing page 2 (only 1 and 3)
+            "## [[90 Attachments/PDFs/gap-resume.pdf#page=1|صفحه 1]]\n\nP1\n\n## [[90 Attachments/PDFs/gap-resume.pdf#page=3|صفحه 3]]\n\nP3\n",
+            # Out of order (2 then 1)
+            "## [[90 Attachments/PDFs/gap-resume.pdf#page=2|صفحه 2]]\n\nP2\n\n## [[90 Attachments/PDFs/gap-resume.pdf#page=1|صفحه 1]]\n\nP1\n",
+            # Page 2 inside fenced code block only
+            "## [[90 Attachments/PDFs/gap-resume.pdf#page=1|صفحه 1]]\n\n```md\n## [[90 Attachments/PDFs/gap-resume.pdf#page=2|صفحه 2]]\n```\n",
+        ]
+        called = False
+
+        def handle(**_kw):
+            nonlocal called
+            called = True
+            return "[[PAGE:3]]\nP3"
+
+        mods = _install_fake_modules({"gap-resume.pdf": 4}, fake_client=_RecordingClient(handle))
+        for body_snippet in bad_bodies:
+            dest.write_text(
+                "---\n"
+                "type: pdf-extract\n"
+                'source_pdf: "[[90 Attachments/PDFs/gap-resume.pdf]]"\n'
+                f'source_sha256: "{sha}"\n'
+                "total_pages: 4\n"
+                "extracted_pages: 2\n"
+                "status: partial\n"
+                "related: []\n"
+                "---\n\n"
+                "# gap-resume\n\n"
+                f"{body_snippet}",
+                encoding="utf-8",
+                newline="\n",
+            )
+            code, _out, err = self._run_main(
+                [str(pdf_path)],
+                env={"GEMINI_API_KEY": "test-key"},
+                modules=mods,
+            )
+            self.assertNotEqual(code, 0)
+            self.assertIn("page coverage mismatch", err.lower())
+            self.assertFalse(called)
+
+    def test_external_pdf_source_path_sha256_isolation_and_legacy_extract_detection(self) -> None:
+        ext1_dir = self.root / "external_one"
+        ext2_dir = self.root / "external_two"
+        ext1_dir.mkdir(parents=True, exist_ok=True)
+        ext2_dir.mkdir(parents=True, exist_ok=True)
+        ext1_pdf = ext1_dir / "Book.pdf"
+        ext2_pdf = ext2_dir / "Book.pdf"
+        ext1_pdf.write_bytes(b"%PDF-1.4\next1")
+        ext2_pdf.write_bytes(b"%PDF-1.4\next2")
+
+        client1 = _RecordingClient(lambda **_kw: "[[PAGE:1]]\nExternal One")
+        mods = _install_fake_modules({"Book.pdf": 1}, fake_client=client1)
+        code1, _out1, err1 = self._run_main(
+            [str(ext1_pdf)],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods,
+        )
+        self.assertEqual(code1, 0, msg=err1)
+        out1_path = self.output_dir / "Book.md"
+        self.assertTrue(out1_path.is_file())
+        meta1, _ = pdf_to_md.read_existing_extract(out1_path)
+        self.assertEqual(meta1["source_path_sha256"], pdf_to_md.compute_external_path_sha256(ext1_pdf))
+
+        # Second external Book.pdf with --force must NOT overwrite ext1's Book.md
+        client2 = _RecordingClient(lambda **_kw: "[[PAGE:1]]\nExternal Two")
+        mods2 = _install_fake_modules({"Book.pdf": 1}, fake_client=client2)
+        code2, _out2, err2 = self._run_main(
+            [str(ext2_pdf), "--force"],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods2,
+        )
+        self.assertEqual(code2, 0, msg=err2)
+        self.assertIn("External One", out1_path.read_text(encoding="utf-8"))
+        md_files = sorted(self.output_dir.glob("Book*.md"))
+        self.assertEqual(len(md_files), 2)
+        ext2_out = [p for p in md_files if p != out1_path][0]
+        meta2, _ = pdf_to_md.read_existing_extract(ext2_out)
+        self.assertEqual(meta2["source_path_sha256"], pdf_to_md.compute_external_path_sha256(ext2_pdf))
+        self.assertIn("External Two", ext2_out.read_text(encoding="utf-8"))
+
+        # Legacy pre-sanitizer extracts (C#.md, Notes [1].md) detected instead of creating duplicates
+        c_pdf = self.attachments / "C#.pdf"
+        n_pdf = self.attachments / "Notes [1].pdf"
+        c_pdf.write_bytes(b"%PDF-1.4\ncsharp")
+        n_pdf.write_bytes(b"%PDF-1.4\nnotes")
+        legacy_c = self.output_dir / "C#.md"
+        legacy_n = self.output_dir / "Notes [1].md"
+        legacy_c.write_text(
+            "---\n"
+            "type: pdf-extract\n"
+            f'source_pdf: {json.dumps(pdf_to_md.source_wikilink(c_pdf), ensure_ascii=False)}\n'
+            f'source_sha256: "{pdf_to_md.compute_file_sha256(c_pdf)}"\n'
+            "total_pages: 1\n"
+            "extracted_pages: 1\n"
+            "status: complete\n"
+            "related: []\n"
+            "---\n\n# C#\n\n## [[90 Attachments/PDFs/C\\#.pdf#page=1|صفحه 1]]\n\nLegacy C#\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        legacy_n.write_text(
+            "---\n"
+            "type: pdf-extract\n"
+            'source_pdf: "[[90 Attachments/PDFs/Notes [1].pdf]]"\n'
+            f'source_sha256: "{pdf_to_md.compute_file_sha256(n_pdf)}"\n'
+            "total_pages: 1\n"
+            "extracted_pages: 1\n"
+            "status: complete\n"
+            "related: []\n"
+            "---\n\n# Notes [1]\n\n## [[90 Attachments/PDFs/Notes [1].pdf#page=1|صفحه 1]]\n\nLegacy Notes\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        called_legacy = False
+
+        def should_not_call(**_kw):
+            nonlocal called_legacy
+            called_legacy = True
+            return ""
+
+        mods_leg = _install_fake_modules(
+            {"C#.pdf": 1, "Notes [1].pdf": 1},
+            fake_client=_RecordingClient(should_not_call),
+        )
+        code_c, out_c, err_c = self._run_main([str(c_pdf)], env={"GEMINI_API_KEY": "k"}, modules=mods_leg)
+        code_n, out_n, err_n = self._run_main([str(n_pdf)], env={"GEMINI_API_KEY": "k"}, modules=mods_leg)
+        self.assertEqual(code_c, 0, msg=err_c)
+        self.assertEqual(code_n, 0, msg=err_n)
+        self.assertFalse(called_legacy)
+        self.assertFalse((self.output_dir / "C Sharp.md").exists())
+        self.assertFalse((self.output_dir / "Notes 1.md").exists())
+        self.assertIn("OUTPUT:50 Library/PDF Extracts/C#.md", out_c.splitlines())
+        self.assertIn("OUTPUT:50 Library/PDF Extracts/Notes [1].md", out_n.splitlines())
+
+    def test_single_snapshot_aborts_on_midbatch_queued_pdf_replacement(self) -> None:
+        batch_dir = self.attachments / "batch"
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        pdf_a = batch_dir / "01_first.pdf"
+        pdf_b = batch_dir / "02_second.pdf"
+        pdf_a.write_bytes(b"%PDF-1.4\nfirst")
+        pdf_b.write_bytes(b"%PDF-1.4\nsecond-v1")
+
+        calls: list[str] = []
+
+        def handle(prompt, media, **_kw):
+            data_str = media.data.decode("utf-8")
+            calls.append(data_str)
+            # Mutate queued pdf_b while pdf_a is being extracted
+            pdf_b.write_bytes(b"%PDF-1.4\nsecond-v2-REPLACED")
+            return "[[PAGE:1]]\nFirst page"
+
+        mods = _install_fake_modules(
+            {"01_first.pdf": 1, "02_second.pdf": 1},
+            fake_client=_RecordingClient(handle),
+        )
+        code, _out, err = self._run_main(
+            [str(batch_dir)],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods,
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("changed on disk", err.lower())
+        self.assertEqual(len(calls), 1)
+        self.assertTrue((self.output_dir / "batch__01_first.md").is_file())
+        self.assertFalse((self.output_dir / "batch__02_second.md").exists())
+
+        # Mid-extraction single-PDF replacement between chunk 1 and chunk 2 aborts without mixing pages
+        mid_pdf = self.attachments / "mid-swap.pdf"
+        mid_pdf.write_bytes(b"%PDF-1.4\nmid-v1")
+        mid_calls: list[str] = []
+
+        def swap_during_chunk1(media, **_kw):
+            mid_calls.append(media.data.decode("utf-8"))
+            mid_pdf.write_bytes(b"%PDF-1.4\nmid-v2-REPLACED")
+            return "[[PAGE:1]]\nChunk 1 from v1"
+
+        mods_mid = _install_fake_modules({"mid-swap.pdf": 2}, fake_client=_RecordingClient(swap_during_chunk1))
+        code_mid, _out_mid, err_mid = self._run_main(
+            [str(mid_pdf), "--chunk-size", "1"],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods_mid,
+        )
+        self.assertNotEqual(code_mid, 0)
+        self.assertIn("mid-run", err_mid.lower())
+        self.assertEqual(len(mid_calls), 1)
+
+    def test_atomic_no_overwrite_new_dest_and_force_deleted_or_edited_guards(self) -> None:
+        # 1) Brand-new destination concurrently created before publish -> atomic_create_new_text aborts without overwriting
+        pdf_new = self.attachments / "concurrent-new.pdf"
+        pdf_new.write_bytes(b"%PDF-1.4\nnew")
+        dest_new = self.output_dir / "concurrent-new.md"
+
+        def inject_user_note_during_api(**_kw):
+            dest_new.write_text("USER CREATED CONCURRENT NOTE\n", encoding="utf-8", newline="\n")
+            return "[[PAGE:1]]\nExtracted"
+
+        mods_new = _install_fake_modules(
+            {"concurrent-new.pdf": 1},
+            fake_client=_RecordingClient(inject_user_note_during_api),
+        )
+        code_new, _out_new, err_new = self._run_main(
+            [str(pdf_new)],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods_new,
+        )
+        self.assertNotEqual(code_new, 0)
+        self.assertIn("created externally", err_new.lower())
+        self.assertEqual(dest_new.read_text(encoding="utf-8"), "USER CREATED CONCURRENT NOTE\n")
+
+        # Also test atomic_create_new_text O_CREAT | O_EXCL fallback when os.link is unsupported
+        fallback_dest = self.output_dir / "excl-fallback.md"
+        with mock.patch.object(pdf_to_md.os, "link", side_effect=OSError(errno.ENOTSUP, "no link")):
+            pdf_to_md.atomic_create_new_text(fallback_dest, "Created via O_EXCL\n")
+            self.assertEqual(fallback_dest.read_text(encoding="utf-8"), "Created via O_EXCL\n")
+            with self.assertRaises(FileExistsError):
+                pdf_to_md.atomic_create_new_text(fallback_dest, "Must not overwrite\n")
+            self.assertEqual(fallback_dest.read_text(encoding="utf-8"), "Created via O_EXCL\n")
+
+        # 2) Pre-existing target deleted mid-run under --force must NOT be resurrected
+        pdf_del = self.attachments / "force-deleted.pdf"
+        pdf_del.write_bytes(b"%PDF-1.4\nfdel")
+        dest_del = self.output_dir / "force-deleted.md"
+        dest_del.write_text(
+            "---\n"
+            "type: pdf-extract\n"
+            'source_pdf: "[[90 Attachments/PDFs/force-deleted.pdf]]"\n'
+            f'source_sha256: "{pdf_to_md.compute_file_sha256(pdf_del)}"\n'
+            "total_pages: 1\n"
+            "extracted_pages: 1\n"
+            "status: complete\n"
+            "related: []\n"
+            "---\n\n# force-deleted\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        def delete_target_during_force(**_kw):
+            dest_del.unlink()
+            return "[[PAGE:1]]\nShould not resurrect"
+
+        mods_del = _install_fake_modules(
+            {"force-deleted.pdf": 1},
+            fake_client=_RecordingClient(delete_target_during_force),
+        )
+        code_del, _out_del, err_del = self._run_main(
+            [str(pdf_del), "--force"],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods_del,
+        )
+        self.assertNotEqual(code_del, 0)
+        self.assertIn("deleted externally", err_del.lower())
+        self.assertFalse(dest_del.exists())
+
+        # 3) Concurrent metadata edit under --force aborts instead of silently overwriting
+        pdf_meta = self.attachments / "force-meta-edit.pdf"
+        pdf_meta.write_bytes(b"%PDF-1.4\nfmeta")
+        dest_meta = self.output_dir / "force-meta-edit.md"
+        dest_meta.write_text(
+            "---\n"
+            "type: pdf-extract\n"
+            'source_pdf: "[[90 Attachments/PDFs/force-meta-edit.pdf]]"\n'
+            f'source_sha256: "{pdf_to_md.compute_file_sha256(pdf_meta)}"\n'
+            "total_pages: 1\n"
+            "extracted_pages: 1\n"
+            "status: complete\n"
+            "related: []\n"
+            "---\n\n# force-meta-edit\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        def edit_meta_during_force(**_kw):
+            dest_meta.write_text(
+                dest_meta.read_text(encoding="utf-8").replace("related: []", 'related:\n  - "[[Concurrent]]"'),
+                encoding="utf-8",
+                newline="\n",
+            )
+            return "[[PAGE:1]]\nShould abort"
+
+        mods_meta = _install_fake_modules(
+            {"force-meta-edit.pdf": 1},
+            fake_client=_RecordingClient(edit_meta_during_force),
+        )
+        code_meta, _out_meta, err_meta = self._run_main(
+            [str(pdf_meta), "--force"],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods_meta,
+        )
+        self.assertNotEqual(code_meta, 0)
+        self.assertIn("changed externally", err_meta.lower())
+        self.assertIn("[[Concurrent]]", dest_meta.read_text(encoding="utf-8"))
+
+    def test_remote_gemini_delete_retry_and_nonzero_failure_surfacing(self) -> None:
+        pdf_path = self.attachments / "remote-del.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4\n")
+        large_size = pdf_to_md.INLINE_CHUNK_MAX_BYTES + 64
+
+        class FlakyDeleteClient(_RecordingClient):
+            def __init__(self, delete_outcomes: list[Exception | None]) -> None:
+                super().__init__(lambda **_kw: "[[PAGE:1]]\nLarge page 1")
+                self._delete_outcomes = list(delete_outcomes)
+                self.delete_attempts = 0
+
+            def delete(self, *, name: str):
+                self.delete_attempts += 1
+                outcome = self._delete_outcomes.pop(0) if self._delete_outcomes else None
+                if outcome is not None:
+                    raise outcome
+                self.deleted_files.append(name)
+
+        # 1) Transient 503 on first delete retries once and succeeds with exit 0
+        c_ok = FlakyDeleteClient([_FakeAPIError(503, "Service Unavailable"), None])
+        mods_ok = _install_fake_modules(
+            {"remote-del.pdf": 1},
+            chunk_payload_factory=lambda _pages: b"Z" * large_size,
+            fake_client=c_ok,
+        )
+        code_ok, _out_ok, err_ok = self._run_main(
+            [str(pdf_path)],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods_ok,
+        )
+        self.assertEqual(code_ok, 0, msg=err_ok)
+        self.assertEqual(c_ok.delete_attempts, 2)
+        self.assertEqual(len(c_ok.deleted_files), 1)
+        (self.output_dir / "remote-del.md").unlink()
+
+        # 2) Non-transient 403 delete failure does NOT retry, surfaces error, returns exit 1
+        c_403 = FlakyDeleteClient([_FakeAPIError(403, "Permission denied on files.delete")])
+        mods_403 = _install_fake_modules(
+            {"remote-del.pdf": 1},
+            chunk_payload_factory=lambda _pages: b"Z" * large_size,
+            fake_client=c_403,
+        )
+        code_403, out_403, err_403 = self._run_main(
+            [str(pdf_path)],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods_403,
+        )
+        self.assertNotEqual(code_403, 0)
+        self.assertEqual(c_403.delete_attempts, 1)
+        self.assertEqual(len(c_403.upload_calls), 1)
+        self.assertIn("Failed to delete remote Gemini file", err_403)
+        self.assertNotIn("OUTPUT:", out_403)
+
+        # 3) Persistent transient 503 delete failure retries once then fails WITHOUT re-uploading chunk
+        c_503 = FlakyDeleteClient(
+            [_FakeAPIError(503, "Service Unavailable"), _FakeAPIError(503, "Still down")]
+        )
+        mods_503 = _install_fake_modules(
+            {"remote-del.pdf": 1},
+            chunk_payload_factory=lambda _pages: b"Z" * large_size,
+            fake_client=c_503,
+        )
+        code_503, _out_503, err_503 = self._run_main(
+            [str(pdf_path)],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods_503,
+        )
+        self.assertNotEqual(code_503, 0)
+        self.assertEqual(c_503.delete_attempts, 2)
+        self.assertEqual(len(c_503.upload_calls), 1)
+        self.assertIn("Failed to delete remote Gemini file", err_503)
 
 
 if __name__ == "__main__":
