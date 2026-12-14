@@ -27,7 +27,7 @@ OBSIVIUM طوری طراحی شده که تمام یادداشت‌برداری 
 
 | سطح سامانه | اجزای درگیر | کاربرد عملی |
 | :--- | :--- | :--- |
-| **هستهٔ ضروری (۱۰۰٪ آفلاین)** | فقط نرم‌افزار **Obsidian** + دو پلاگین محلی `obsivium` و `ivium-dates` + اسنیپت `ivium-rtl.css` | ثبت سریع، ارتقای یادداشت، چرخهٔ دانشگاه، تاریخ شمسی-میلادی، BiDi خودکار و ۷ داشبورد Bases |
+| **هستهٔ ضروری (۱۰۰٪ آفلاین)** | فقط نرم‌افزار **Obsidian** + دو پلاگین محلی `obsivium` و `ivium-dates` + اسنیپت `ivium-rtl.css` | ثبت سریع، ارتقای یادداشت، چرخهٔ دانشگاه، تاریخ شمسی-میلادی، BiDi خودکار و ۷ فایل Bases، شامل ۵ نمای داشبورد و ۲ فایل زمینه‌ای |
 | **ماژول‌های اختیاری** | **Web Clipper**، **Omnisearch**، **Text Extractor**، **Syncthing / Remotely Save**، `scripts/pdf_to_md.py` و `Backup-Vault.ps1` | کلیپ مستقیم از مرورگر، جست‌وجوی داخل PDF و تصویر، همگام‌سازی موبایل، OCR هوشمند و بکاپ ZIP |
 
 ### مراحل راه‌اندازی اولیه
@@ -36,27 +36,43 @@ OBSIVIUM طوری طراحی شده که تمام یادداشت‌برداری 
 1. فایل `obsivium.zip` (یا مخزن کامل) را در مسیری **خارج از** پوشه‌های همگام‌سازی لحظه‌ای مثل OneDrive/Google Drive و خارج از درخت کاری Git استخراج کنید (مثلاً `<ExtractDir>\obsivium`).
 2. در Obsidian گزینهٔ **Open folder as vault** را بزنید، پوشهٔ `obsivium` را انتخاب کنید و در پیام امنیتی روی **Trust author and enable plugins** کلیک کنید.
 3. برای تجربهٔ کامل دسکتاپ، در صفحهٔ `00 Home.md` مطمئن شوید دکمه‌های `Quick Capture`، `New Knowledge` و جدول‌های `Home.base` بدون خطا رندر می‌شوند و پس از فشردن `Ctrl+Shift+I` در تب Console خطای قرمزی از پلاگین‌ها وجود ندارد.
-4. *(اختیاری)* برای نصب **Omnisearch** و **Text Extractor** و کپی خودکار `.stignore` به کلیپ‌بورد، در کلون مخزن فایل `Start-Setup.bat` را اجرا کنید یا در PowerShell بزنید: `.\Setup-Windows.ps1 -VaultPath "<VaultPath>"`.
-5. *(اختیاری)* فایل `web-clipper-inbox.json` را در افزونهٔ مرورگر **Obsidian Web Clipper** وارد (`Import`) کنید.
+4. *(اختیاری)* برای نصب **Omnisearch** و **Text Extractor** و کپی خودکار `.stignore` به کلیپ‌بورد، توجه کنید که `Start-Setup.bat` **فقط** پوشهٔ `obsivium/` داخلِ خود مخزن را هدف می‌گیرد؛ برای هر والت خارجی یا زنده باید `Setup-Windows.ps1` را با `-VaultPath "<VaultPath>"` از PowerShell اجرا کنید (فلگ `-ExecutionPolicy Bypass` فقط برای اسکریپت‌های محلیِ مورد اعتماد است): `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Setup-Windows.ps1" -VaultPath "<VaultPath>"`.
+5. *(اختیاری)* فایل `web-clipper-inbox.json` در **ریشهٔ مخزن** قرار دارد (درون `obsivium.zip` نیست، پس در صورت دریافت `obsivium.zip` آن را جداگانه از مخزن بگیرید) و با این مسیر وارد افزونهٔ مرورگر می‌شود: `Web Clipper → Settings → select any template → Import → select JSON → choose OBSIVIUM Inbox`.
 
 **تنظیمات هسته‌ای فعال در پروفایل پیش‌فرض (`core-plugins.json` و `appearance.json`):**
 در پیکربندی پیش‌فرض والت، پلاگین‌های هسته‌ای `file-explorer`، `global-search`، `switcher`، `backlink`، `outgoing-link`، `page-preview`، `daily-notes`، `templates`، `note-composer`، `command-palette`، `outline`، `file-recovery`، `canvas`، `properties`، `bookmarks` و `bases` روشن هستند و اسنیپت‌های `ivium-font`، `ivium-calm` و `ivium-rtl` به‌صورت خودکار فعال شده‌اند.
 
-**روی مک، لینوکس و اندروید:**
-1. کل پوشهٔ `obsivium` را در `<VaultPath>` قرار دهید (یا از طریق Syncthing-Fork روی گوشی همگام کنید).
-2. در Obsidian از مسیر `Settings -> Community plugins` حالت **Restricted Mode** را خاموش کنید و پلاگین‌های **OBSIVIUM Quick Capture** (`obsivium`) و **OBSIVIUM Dates** (`ivium-dates`) را فعال نمایید.
+**روی مک و لینوکس:**
+1. پوشهٔ استخراج‌شدهٔ `obsivium` را در `<VaultPath>` قرار دهید و در Obsidian گزینهٔ **Open folder as vault** را انتخاب کنید.
+2. پس از بازشدن والت، از `Settings → Community plugins` حالت **Restricted Mode** را خاموش کنید و پلاگین‌های **OBSIVIUM Quick Capture** (`obsivium`) و **OBSIVIUM Dates** (`ivium-dates`) را فعال نمایید.
+
+**روی اندروید (دقیقاً به این ترتیب):**
+1. پوشهٔ `obsivium` را در حافظهٔ اشتراکی گوشی قرار دهید (از طریق استخراج `obsivium.zip` یا همگام‌سازی با Syncthing-Fork).
+2. در Obsidian موبایل گزینهٔ `Device storage` (حافظهٔ اشتراکی برای Syncthing) را انتخاب کنید.
+3. مجوز دسترسی به حافظه و فایل‌ها (storage/file access) را تأیید نمایید.
+4. پوشهٔ استخراج‌شدهٔ `obsivium` را به‌عنوان والت باز کنید.
+5. **پس از بازشدن والت**، به `Settings → Community plugins` بروید، **Restricted Mode** را خاموش کنید و پلاگین‌های `obsivium` (**OBSIVIUM Quick Capture**) و `ivium-dates` (**OBSIVIUM Dates**) را فعال نمایید.
 
 ### ۳ تلهٔ واقعی تازه‌کارها (و راه حل فوری)
 
 1. **نسخهٔ قدیمی Obsidian:** پلاگین داخلی `obsivium` به حداقل نسخهٔ **`1.10.3`** Obsidian نیاز دارد (`minAppVersion: "1.10.3"` در `manifest.json`؛ و `ivium-dates` حداقل `1.5.7`) و داشبوردها از قابلیت هسته‌ای **Bases** استفاده می‌کنند. اگر نماهای جدول باز نمی‌شوند یا فرمان‌ها اجرا نمی‌شوند، ابتدا Obsidian را در همهٔ دستگاه‌ها به‌روز کنید.
-2. **روشن‌ماندن Restricted Mode:** اگر هنگام باز کردن اول والت گزینهٔ اعتماد به پلاگین‌ها را رد کنید، دکمه‌های `ivium-create` به‌صورت بلوک کد خام نمایش داده می‌شوند و هیچ میانبری کار نمی‌کند. از `Settings -> Community plugins` دکمهٔ Turn on community plugins را بزنید.
+2. **روشن‌ماندن Restricted Mode:** اگر هنگام باز کردن اول والت گزینهٔ اعتماد به پلاگین‌ها را رد کنید، دکمه‌های `ivium-create` به‌صورت بلوک کد خام نمایش داده می‌شوند و میانبرهای افزونه‌های غیراهسته‌ای کار نمی‌کنند (میانبرهای پلاگین‌های هسته‌ای مانند `Mod+M` و `Mod+Alt+T` همچنان کار می‌کنند). از `Settings → Community plugins` دکمهٔ Turn on community plugins را بزنید.
 3. **جا ماندن پوشهٔ مخفی `.obsidian` هنگام کپی به موبایل:** در مدیر فایل‌ها پوشه‌هایی که با نقطه شروع می‌شوند (`.obsidian` و `.stignore`) مخفی هستند. در کپی دستی بین کامپیوتر و اندروید بدون فعال‌کردن نمایش فایل‌های مخفی، پلاگین‌ها و تنظیمات میانبر جا می‌مانند. همیشه انتقال را با نمایش فایل‌های مخفی، استخراج مستقیم `obsivium.zip` روی دستگاه مقصد یا از طریق Syncthing انجام دهید.
 
 ### تمرین اول: ثبت سریع و ارتقا (مثال عینی قبل و بعد)
 
-۱. کلید `Ctrl+Shift+Space` (`Mod+Shift+Space`) را بزنید تا یادداشت جدیدی در `00 Inbox/` با نام زمانی `YYYY-MM-DD-HHMMSS.md` باز شود. متن زیر را در آن بنویسید:
+۱. کلید `Ctrl+Shift+Space` (`Mod+Shift+Space`) را بزنید تا یادداشت جدیدی در `00 Inbox/` با نام زمانی `YYYY-MM-DD-HHMMSS.md` باز شود. در ویرایشگر **فقط بدنهٔ یادداشت** (یک هدینگ H1 واقعی فارسی/انگلیسی و سطرهای بدنه) را بنویسید:
 
-**قبل (داخل `00 Inbox/2026-12-14-093000.md`):**
+```markdown
+# الگوریتم جستجوی دودویی (Binary Search)
+
+در آرایهٔ مرتب فضای جست‌وجو در هر گام نصف می‌شود و پیچیدگی زمانی $O(\log n)$ دارد.
+```
+
+> [!WARNING]
+> بلوک YAML بالای یادداشت به‌عنوان **ویژگی‌های پنهان و خودکار (`Properties`)** توسط پلاگین ساخته می‌شود (در `app.json` مقدار `propertiesInDocument: "hidden"` تنظیم شده است). **هرگز بلوک YAML تکراری داخل بدنهٔ یادداشت پیست نکنید**؛ چون اگر اولین خط غیرخالیِ بدنه به‌جای `# هدینگ` با `---` آغاز شود، استخراج نام فایل از روی H1 از کار می‌افتد و یادداشت با همان نام زمانی باقی می‌ماند.
+
+**قبل — محتوای خام فایل روی دیسک (`00 Inbox/2026-12-14-093000.md` با ویژگی‌های پنهان خودکار):**
 
 ```markdown
 ---
@@ -67,14 +83,14 @@ aliases: []
 related: []
 ---
 
-# الگوریتم جستجوی دودویی
+# الگوریتم جستجوی دودویی (Binary Search)
 
 در آرایهٔ مرتب فضای جست‌وجو در هر گام نصف می‌شود و پیچیدگی زمانی $O(\log n)$ دارد.
 ```
 
 ۲. حالا کلید `Ctrl+Alt+X` (`Expand Note`) را بزنید و از منوی بازشده **`Knowledge — 40 Knowledge`** را انتخاب کنید.
 
-**بعد (منتقل و تکمیل‌شده در `40 Knowledge/الگوریتم جستجوی دودویی.md`):**
+**بعد (منتقل و تکمیل‌شده در `40 Knowledge/الگوریتم جستجوی دودویی (Binary Search).md`):**
 
 ```markdown
 ---
@@ -85,7 +101,7 @@ aliases: []
 related: []
 ---
 
-# الگوریتم جستجوی دودویی
+# الگوریتم جستجوی دودویی (Binary Search)
 
 در آرایهٔ مرتب فضای جست‌وجو در هر گام نصف می‌شود و پیچیدگی زمانی $O(\log n)$ دارد.
 
@@ -127,7 +143,7 @@ related: []
 | `source` | `source_type`, `status`, `url`, `attachment`, `date`, `date_shamsi`, `aliases`, `related` | `source_type`: `article` \| `book` \| `video` \| `paper` \| `doc` \| `podcast` \| `tool`؛ `status`: `to-read` \| `reading` \| `read` \| `archived` |
 | `project` / `area` / `term` | فیلدهای پایه + `status` | `status`: `active` (پیش‌فرض) \| `done` \| `archived` |
 | `course` | فیلدهای `term` + `term` (ویکی‌لینک ترم) | `status`: `active` (پیش‌فرض) \| `done` \| `archived` |
-| `session` | `course` (ویکی‌لینک درس), `session_no` (عدد مثبت) | بدون `status` |
+| `session` | `course` (ویکی‌لینک درس), `session_no` (عدد صحیح مثبت) | بدون `status` |
 | `daily` | `type`, `date`, `date_shamsi`, `aliases` (فاقد `related`) | بدون `status` |
 | `pdf-extract` | `source_pdf`, `source_sha256`, `total_pages`, `extracted_pages`, `status`, `model`, `date`, `date_shamsi` | `status`: `partial` \| `complete` (و `source_path_sha256` برای فایل‌های بیرون والت) |
 
@@ -152,12 +168,12 @@ related: []
 
 ### سناریوی ۱: دانشگاه از صفر تا مرور شب امتحان
 
-1. **ساخت ترم (`Term`):** به `99 System/Dashboards/University.md` بروید و دکمهٔ **New Term** را بزنید (مثلاً `1405-1`). یادداشت در `30 Areas/University/Terms/1405-1.md` با `status: active` ساخته می‌شود.
-2. **ساخت درس (`Course`):** داخل یادداشت ترم روی **New Course** کلیک کنید. عنوان مودال خودکار با `1405-1 - ` شروع می‌شود (الگوی اجباری: `T<N> - <Title>.md` مثل `T4 - Algorithms` یا عنوان فارسی). پلاگین فیلد `term` را خودکار به `[[30 Areas/University/Terms/1405-1]]` تنظیم می‌کند.
+1. **ساخت ترم (`Term`):** به `99 System/Dashboards/University.md` بروید و دکمهٔ **New Term** را بزنید و نام `T4` را وارد کنید (`T<N>` یک قرارداد نام‌گذاری کاربری برای تفکیک ترم‌هاست). یادداشت در `30 Areas/University/Terms/T4.md` با `status: active` ساخته می‌شود.
+2. **ساخت درس (`Course`):** داخل یادداشت ترم `T4` روی **New Course** کلیک کنید. پلاگین نام پایهٔ واقعی یادداشت ترم (`basename`) را بدون هیچ تبدیلی کپی می‌کند و عنوان مودال را خودکار با `T4 - ` شروع می‌نماید؛ با تایپ `Algorithms`، فایل `30 Areas/University/Courses/T4 - Algorithms.md` ساخته می‌شود (الگوی `T<N> - <Title>.md` قرارداد کاربری است) و فیلد `term` خودکار به `[[30 Areas/University/Terms/T4]]` تنظیم می‌گردد.
 3. **ساخت جلسه (`Session`):**
-   - از داخل یادداشت درس روی **New Session** بزنید. اگر از جای دیگری اجرا کنید، **Course Picker** باز می‌شود و با تابع `searchKey` هم روی نام درس و هم روی `aliases` به‌صورت دوزبانه جست‌وجو می‌کند (اعداد فارسی/عربی `۰-۹` و `٠-٩` به انگلیسی تبدیل، حروف `ي`/`ك`/`ة` به `ی`/`ک`/`ه` یکسان‌سازی و نیم‌فاصله‌ها نرمال می‌شوند).
-   - شمارهٔ جلسه (`session_no`) به‌صورت خودکار برابر `max + 1` جلسات همان درس محاسبه و عنوان پیش‌فرض `<Course> - Session 01` پیشنهاد می‌شود و `course` به درس متصل می‌گردد.
-4. **ساخت تمرین (`Exercise`) از داخل جلسه:** داخل جلسه دکمه یا میانبر `Mod+Alt+E` را بزنید (مثلاً `QuickSort Pivot`). پلاگین خودکار فایل `40 Knowledge/EX - QuickSort Pivot.md` را می‌سازد و در `related` آن، **هم ویکی‌لینک جلسه و هم ویکی‌لینک درس** را هم‌زمان تزریق می‌کند:
+   - از داخل یادداشت درس `T4 - Algorithms` روی **New Session** بزنید. اگر از جای دیگری اجرا کنید، **Course Picker** باز می‌شود و با تابع `searchKey` هم روی نام درس و هم روی `aliases` به‌صورت دوزبانه جست‌وجو می‌کند (اعداد فارسی/عربی `۰-۹` و `٠-٩` به انگلیسی تبدیل، حروف `ي`/`ك`/`ة` به `ی`/`ک`/`ه` یکسان‌سازی و نیم‌فاصله‌ها نرمال می‌شوند).
+   - شمارهٔ جلسه (`session_no`) به‌صورت خودکار برابر `max + 1` جلسات همان درس محاسبه و عنوان پیش‌فرض `T4 - Algorithms - Session 01` (`<Course> - Session 01`) پیشنهاد می‌شود و `course` به `[[30 Areas/University/Courses/T4 - Algorithms]]` متصل می‌گردد.
+4. **ساخت تمرین (`Exercise`) از داخل جلسه:** در حالی که یادداشت جلسه (`T4 - Algorithms - Session 01`) باز است، میانبر `Mod+Alt+E` را بزنید یا از پالت فرمان `Command Palette → New Exercise` را اجرا کنید (قالب `10 Session.md` بلوک `ivium-create` ندارد و درون یادداشت جلسه دکمهٔ `New Exercise` نیست). با واردکردن `QuickSort Pivot`، پلاگین خودکار فایل `40 Knowledge/EX - QuickSort Pivot.md` را می‌سازد و در `related` آن، **هم ویکی‌لینک جلسه و هم ویکی‌لینک درس** را هم‌زمان تزریق می‌کند:
    ```yaml
    related:
      - "[[30 Areas/University/Sessions/T4 - Algorithms - Session 01]]"
@@ -220,13 +236,13 @@ related: []
 | :--- | :--- | :--- |
 | `Mod + Shift + Space` | `obsivium:stream-capture` | اکشن کشیدن به پایین (`mobilePullAction`) |
 | `Mod + Alt + X` | `obsivium:expand-note` | آیکون ۱ نوار ابزار موبایل |
-| `Mod + Alt + F` | `omnisearch:show-modal` | آیکون ۲ نوار ابزار موبایل |
+| `Mod + Alt + F` | `omnisearch:show-modal` *(نیازمند نصب و فعال‌سازی جداگانهٔ **Omnisearch**؛ فایل‌های اجرایی آن در `obsivium.zip` نیست)* | آیکون ۲ نوار ابزار موبایل *(نیازمند **Omnisearch**)* |
 | `Mod + M` | `file-explorer:move-file` | آیکون ۳ نوار ابزار موبایل |
 | `Mod + Alt + D` | `ivium-dates:open-dual-daily` | آیکون ریبون `calendar-days` / پالت فرمان |
 | `Mod + Alt + T` | `templates:insert-template` | درج قالب از `99 System/Templates` |
 | `Mod + Alt + E` | `obsivium:create-exercise` | میانبر پیش‌فرض ثبت‌شده در `obsivium/main.js` |
 
-ترتیب دقیق ۷ ابزار نوار ابزار موبایل (`mobileToolbarCommands`): `obsivium:expand-note`، `omnisearch:show-modal`، `file-explorer:move-file`، `editor:attach-file`، `command-palette:open`، `editor:undo` و `editor:redo`.
+ترتیب دقیق ۷ ابزار نوار ابزار موبایل (`mobileToolbarCommands`): `obsivium:expand-note`، `omnisearch:show-modal` *(آیکون دوم؛ نیازمند نصب و فعال‌سازی جداگانهٔ **Omnisearch** زیرا فایل‌های اجرایی آن در `obsivium.zip` بسته‌بندی نشده است)*، `file-explorer:move-file`، `editor:attach-file`، `command-palette:open`، `editor:undo` و `editor:redo`.
 
 ### داشبوردها و نماهای `.base`
 
@@ -264,14 +280,14 @@ related: []
 | `Note frontmatter YAML is invalid or unclosed.` / `Note frontmatter YAML is invalid.` / `Note frontmatter YAML must be a key-value mapping.` / `Note frontmatter is invalid.` | بلوک `---` بالای یادداشت بسته نشده یا ساختار YAML خراب است | در حالت Source بلوک `---` بالا را اصلاح کنید |
 | `Could not read "<path>" reliably: <reason>` / `Could not parse frontmatter in "<path>": <reason>` | خطای خواندن فایل یا YAML خراب در خواندن سخت‌گیرانه | قفل همگام‌سازی و صحت YAML را بررسی کنید |
 | `Template not found: <path>` / `Template frontmatter is invalid.` | فایل قالب در `99 System/Templates/` حذف یا خراب شده است | قالب اصلی را از مخزن بازگردانید |
-| `Property "<fieldName>" has an unsupported structure.` / `Property "aliases" has an unsupported structure.` | فیلد `aliases` یا `related` ساختار غیرلیستی دارد | مقدار را در YAML به فهرست `[]` اصلاح کنید |
+| `Property "<fieldName>" has an unsupported structure.` / `Property "aliases" has an unsupported structure.` | هر دو پلاگین رشته (`string`) و عدد متناهی (`finite number`) را می‌پذیرند؛ شیء (object)، مقدار بولین (`true`/`false`)، عدد نامتناهی یا عناصر نامعتبر داخل لیست (شیء، بولین، زیرلیست، `null`) در `aliases` یا `related` علت خطاست | مقدار فیلد و اعضای آن را در YAML به رشته‌های متنی (یا عدد متناهی) داخل فهرست `[]` اصلاح کنید |
 | `Invalid "date" property; expected YYYY-MM-DD.` / `Set "date" to a valid YYYY-MM-DD value first.` / `Gregorian date must be valid YYYY-MM-DD.` | فیلد `date` مقدار غیرISO دارد یا در یادداشت عادی خالی است | تاریخ را به فرمت `YYYY-MM-DD` بنویسید |
 | `Could not find a unique filename at destination.` / `Creation failed: <reason>` | نام یکتا در مقصد یافت نشد یا ساخت یادداشت شکست خورد | نام کوتاه‌تر بدهید و دسترسی پوشه را بررسی کنید |
 | `No courses found in 30 Areas/University/Courses; create a course first.` | هنوز هیچ یادداشت `type: course` در پوشهٔ درس‌ها نیست | ابتدا یک درس با `New Course` بسازید |
 | `Session contains multiple distinct valid course links; keep only one course link before expanding.` | فیلد `course` جلسه بیش از یک لینک درس معتبر دارد | فقط یک لینک درس در `course` نگه دارید |
 | `Selected course is invalid.` / `Course not found: <path>` / `Note is no longer a course: <path>` | درس انتخاب‌شده جابه‌جا شده یا `type` آن تغییر یافته است | یادداشت درس را بررسی و فرمان را تکرار کنید |
 | `Note was moved or became protected concurrently; please run Expand Note again.` (و خطاهای هم‌زمانی `type`/`course`/`date`/`session_no`) | همگام‌سازی یا ویرایش دیگری هم‌زمان فایل را تغییر داده است | پس از پایان همگام‌سازی دوباره اجرا کنید |
-| `Expanded note updated, but moving file to <finalPath> failed: <reason>` (یا پیام `restored original note content`) | انتقال فایل به پوشهٔ مقصد با خطا مواجه شده است | قفل فایل را آزاد کنید؛ در یادداشت‌های بدون نوع قبلی متن خودکار بازگردانی می‌شود |
+| `Expanded note updated, but moving file to <finalPath> failed: <reason>` (یا `restored original note content` / `kept modified content because the note changed concurrently` / `rollback also failed`) | فراخوانی `renameFile()` برای انتقال فایل به پوشهٔ مقصد با خطا مواجه شده است | قفل فایل را آزاد کنید؛ بازگردانی متن اولیه در یادداشت‌های بدون `type` قبلی **مشروط** است (فقط اگر مسیر اصلی و متن بسط‌داده‌شده تغییری نکرده باشند انجام می‌شود و می‌تواند نادیده گرفته شود یا خطا دهد — همیشه متن `Notice` را بررسی کنید) |
 | `No recent work note is recorded yet; open a note first.` / `Could not save last note location.` / `Note saved: <path>` | هنوز یادداشت کاری باز نشده، ذخیره در `localStorage` ناموفق بوده یا برگه باز نشده است | یک یادداشت کاری خارج از اینباکس باز کنید |
 | `Right sidebar is unavailable; open Properties manually.` / `Enable the core Properties view plugin in Obsidian settings.` | پنل Properties یا سایدبار راست در دسترس نیست | افزونهٔ هسته‌ای Properties را در تنظیمات روشن کنید |
 | `PDF extraction is only supported on Obsidian Desktop.` / `Only PDF files can be extracted.` / `No PDF files found in this vault.` / `Vault disk path is unavailable.` | اجرا روی موبایل، فایل غیرPDF، نبود PDF در والت یا نبود مسیر دیسک | فقط روی دسکتاپ و با فایل‌های `.pdf` محلی اجرا کنید |
@@ -288,20 +304,29 @@ related: []
 
 ### ۱. استخراج هوشمند PDF با `scripts/pdf_to_md.py`
 
-برای PDFهای اسکن‌شده یا دارای متن معکوس فارسی، پوشهٔ `scripts/` و فایل `.env` را در کنار والت زنده (پوشهٔ والد `<VaultPath>`) بگذارید و پیش‌نیازها (`google-genai>=1.0.0` و `pypdf>=4.0.0`) را نصب کنید:
+برای PDFهای اسکن‌شده یا دارای متن معکوس فارسی، پوشه‌های هم‌ترازِ `obsivium/`، `scripts/` و فایل `.env` را در **یک پوشهٔ والد مشترک** نگه دارید.
+
+> [!WARNING]
+> - اسکریپت `scripts/pdf_to_md.py` نام پوشهٔ والت هم‌تراز را به‌صورت ثابت **`obsivium/`** در نظر می‌گیرد (`VAULT_ROOT = REPO_ROOT / "obsivium"`). اگر نام پوشهٔ والت زنده را تغییر دهید، خروجی‌های پیش‌فرض وارد والت شما نمی‌شوند و یک پوشهٔ جدید `obsivium/` ساخته می‌شود.
+> - پس از اضافه‌کردن `scripts/pdf_to_md.py` در کنار والت، حتماً Obsidian را **Reload** کنید تا فرمان دسکتاپ `Extract PDF Text` هنگام بارگذاری اولیهٔ پلاگین (`onload`) ثبت شود.
+
+پیش‌نیازها (`google-genai>=1.0.0` و `pypdf>=4.0.0`) را **از داخل همین پوشهٔ والد مشترک** (دارای `obsivium/`، `scripts/` و `.env`) نصب کنید:
 
 ```powershell
 pip install -r .\scripts\requirements.txt
 ```
 
-**ایزوله‌سازی کلیدهای API در `.env` (بدون هیچ‌گونه fallback بین ارائه‌دهندگان):**
+**اولویت انتخاب ارائه‌دهنده (`--provider` ← `PDF_API_PROVIDER` ← `auto`) و ایزوله‌سازی کلیدهای API (بدون fallback بین ارائه‌دهندگان):**
 
 | سرویس انتخاب‌شده | شرط تشخیص | متغیر کلید انحصاری | تنظیم نمونه در `.env` |
 | :--- | :--- | :--- | :--- |
-| **Gemini رسمی** | `--provider gemini` یا نبود Base URL | `GEMINI_API_KEY` | `GEMINI_API_KEY=<key>` (مدل پیش‌فرض `gemini-2.5-flash`) |
+| **Gemini رسمی / پراکسی بومی Gemini** | `--provider gemini` (با/بدون `--base-url` یا `GEMINI_BASE_URL`)، یا `auto` بدون `--base-url` / `PDF_API_BASE_URL` / `OPENAI_BASE_URL` | `GEMINI_API_KEY` | `GEMINI_API_KEY=<key>` و در صورت نیاز `GEMINI_BASE_URL=<url>` (مدل پیش‌فرض `gemini-2.5-flash`) |
 | **OpenRouter** | هاست `openrouter.ai` یا `*.openrouter.ai` | `OPENROUTER_API_KEY` | `PDF_API_BASE_URL=https://openrouter.ai/api/v1` (مدل پیش‌فرض `google/gemini-2.5-flash`) |
 | **OpenAI رسمی** | هاست `api.openai.com` | `OPENAI_API_KEY` | `PDF_API_BASE_URL=https://api.openai.com/v1` و `PDF_API_MODEL=gpt-4.1-mini` |
 | **دروازهٔ OpenAI-compatible** | هر آدرس `http`/`https` دیگر | `PDF_API_KEY` | `--base-url` یا `PDF_API_BASE_URL` یا `OPENAI_BASE_URL` |
+
+> [!CAUTION]
+> در حالت پیش‌فرض `auto`، استفادهٔ تنها از `--base-url` باعث انتخاب حالت **OpenAI-compatible** می‌شود؛ بنابراین برای پراکسی‌های بومی Gemini حتماً `--provider gemini --base-url "<URL>"` بدهید یا متغیر `GEMINI_BASE_URL` را تنظیم کنید.
 
 **جدول تمام فلگ‌های CLI (`scripts/pdf_to_md.py`):**
 
@@ -310,11 +335,11 @@ pip install -r .\scripts\requirements.txt
 | `input_path` | `obsivium/90 Attachments/PDFs/` | مسیر یک PDF یا پوشهٔ PDFها (پوشه‌های `.git`, `.obsidian`, `.stfolder`, `.stversions`, `.trash` حذف می‌شوند) |
 | `-o`, `--output-dir` | `obsivium/50 Library/PDF Extracts/` | پوشهٔ خروجی فایل‌های `.md` |
 | `-m`, `--model` | `None` (`PDF_API_MODEL` > `GEMINI_MODEL` > پیش‌فرض هاست) | شناسهٔ مدل جایگزین |
-| `--provider` | `auto` (`openai` اگر Base URL باشد، وگرنه `gemini`) | انتخاب از `auto`, `gemini`, `openai` |
-| `--base-url` | `None` | آدرس پایهٔ دروازه یا پراکسی Gemini |
+| `--provider` | `auto` | اولویت تشخیص: `--provider` ← `PDF_API_PROVIDER` ← `auto` (در `auto`: وجود `--base-url` / `PDF_API_BASE_URL` / `OPENAI_BASE_URL` حالت `openai` را می‌گزیند، وگرنه `gemini`) |
+| `--base-url` | `None` | آدرس پایه؛ در `auto` حالت `openai` را انتخاب می‌کند — برای پراکسی بومی Gemini همراه با `--provider gemini` یا با `GEMINI_BASE_URL` استفاده شود |
 | `--timeout` | `180` (`180.0` ثانیه) | مهلت HTTP برای دروازه‌های OpenAI-compatible (باید بزرگ‌تر از `0` باشد) |
 | `-c`, `--chunk-size` | `6` صفحه | تعداد صفحات هر دسته (قطعهٔ بالای `15 MB` در Gemini از Files API می‌رود و سپس حذف می‌گردد) |
-| `-f`, `--force` | `False` | استخراج مجدد از صفحهٔ ۱ با حفظ فایل قبلی در `.ocr-*.tmp` تا پایان صفحهٔ آخر |
+| `-f`, `--force` | `False` | استخراج مجدد از صفحهٔ ۱؛ نسخهٔ قبلی دست‌نخورده در مسیر اصلی خود می‌ماند و خروجی جدید در `.ocr-*.tmp` آماده شده و تنها پس از استخراج کامل و معتبر جایگزین فایل اصلی می‌گردد |
 
 **مثال‌های آمادهٔ اجرا:**
 
@@ -330,7 +355,7 @@ python .\scripts\pdf_to_md.py "obsivium\90 Attachments\PDFs\lecture-01.pdf" --fo
 ```
 
 **مکانیسم‌های ایمنی و جدول خطاهای کلیدی `scripts/pdf_to_md.py`:**
-اسکریپت با `source_sha256` تغییر PDF، با `source_path_sha256` تفکیک PDFهای هم‌نام بیرون والت، با فایل‌های `.ocr-*.tmp` نوشتن اتمیک و با `_SameOriginAuthRedirectHandler` مسدودکردن ریدایرکت بین‌دامنه‌ای کلید API را تضمین می‌کند:
+اسکریپت با `source_sha256` تغییر PDF، با `source_path_sha256` تفکیک PDFهای هم‌نام بیرون والت و با `_SameOriginAuthRedirectHandler` مسدودکردن ریدایرکت بین‌دامنه‌ای کلید API را کنترل می‌کند؛ برای ذخیره‌سازی نیز فایل‌های موجود را به‌صورت اتمیک (`.ocr-*.tmp` + `os.replace()`) به‌روزرسانی و فایل‌های جدید را به‌صورت اتمیک از طریق hard link (`os.link`) منتشر می‌کند، و اگر فایل‌سیستم از hard link پشتیبانی نکند به‌جای انتشار اتمیک از ساخت مستقیمِ انحصاریِ بدون بازنویسی (`O_CREAT | O_EXCL`) استفاده می‌نماید:
 
 | خطای اسکریپت | علت | راه‌حل |
 | :--- | :--- | :--- |
@@ -339,7 +364,7 @@ python .\scripts\pdf_to_md.py "obsivium\90 Attachments\PDFs\lecture-01.pdf" --fo
 | `Missing page markers` / `Duplicate` / `Incomplete` / `MAX_TOKENS` / `finish_reason=length` / سقف `15 MB` | خروجی قطعه بریده شده، حجم از `15 MB` گذشته یا نشانگر `[[PAGE:N]]` ناقص بوده است | مقدار `--chunk-size` را به `2` یا `3` کاهش دهید |
 | `Failed to delete remote Gemini file <name>` (`RemoteCleanupError`) | فایل آپلودشدهٔ بالای `15 MB` از سرور گوگل پاک نشده است | اتصال را چک و فایل باقی‌مانده را در پنل Gemini پاک کنید |
 | `Target file <dest> is not a pdf-extract owned by <source>` / `Multiple existing extracts match` | تعارض مالکیت، فایل غیراستخراجی یا وجود چند خروجی هم‌منبع | فایل‌های تکراری در `50 Library/PDF Extracts/` را بررسی کنید |
-| `Source PDF changed on disk` / `Target extract body changed externally` / `aborting --force without overwriting` | هم‌زمانی تغییر یا حذف فایل PDF یا `.md` مقصد توسط کاربر یا همگام‌سازی | همگام‌سازی را موقتاً متوقف و دستور را دوباره اجرا کنید |
+| `Source PDF <path> changed on disk before extraction started; aborting.` / `Source PDF <path> was modified or replaced on disk mid-run; aborting.` / `Target extract body changed externally on disk (<dest>); aborting without overwriting.` / `aborting --force without overwriting` | هم‌زمانی تغییر، جایگزینی یا حذف فایل PDF مبدأ یا `.md` مقصد روی دیسک توسط کاربر یا همگام‌سازی | همگام‌سازی را موقتاً متوقف و دستور را دوباره اجرا کنید |
 | `Blocked cross-origin redirect from <url> to <newurl>` | سرور واسط هنگام ارسال کلید API قصد ریدایرکت به مبدأ دیگری را داشته است | `--base-url` یا `PDF_API_BASE_URL` را به آدرس مستقیم نهایی تنظیم کنید |
 | `Error: <REQ_VAR> is not set` / `OpenAI-compatible base URL is not set` | کلید API سرویس انتخاب‌شده در `.env` خالی است یا Base URL ست نشده است | کلید انحصاری همان سرویس را طبق جدول بالا در `.env` بنویسید |
 | `PDF is password-protected` / `PDF has 0 pages` | PDF رمزدار غیرخالی است یا صفحهٔ معتبری ندارد | ابتدا نسخهٔ بدون رمز PDF را تهیه کنید |
@@ -350,12 +375,31 @@ python .\scripts\pdf_to_md.py "obsivium\90 Attachments\PDFs\lecture-01.pdf" --fo
 
 برای جزئیات کامل لایه‌های سه‌گانهٔ داده، [[Sync and Recovery]] را ببینید.
 
-**چک‌لیست الگوهای `obsivium/.stignore` (روی ویندوز و Syncthing-Fork اندروید یکسان باشد):**
+**الگوهای دقیق `obsivium/.stignore` (عیناً و بدون تغییر الگوها در Ignore Patterns ویندوز و Syncthing-Fork اندروید کپی کنید):**
+
+```text
+/.obsidian/workspace*.json
+/.obsidian/community-plugins.json
+/.obsidian/plugins/obsivium/data.json
+/.obsidian/plugins/smart-connections/data.json
+/.obsidian/plugins/omnisearch/*.data
+/.obsidian/plugins/omnisearch/cache/
+/.obsidian/plugins/text-extractor/data.json
+/.smart-env/
+/.smart-connections/
+.trash
+.env
+.env.*
+*.tmp
+(?d).DS_Store
+(?d)Thumbs.db
+(?d)desktop.ini
+```
 
 | الگو در `.stignore` | نقش حفاظتی | نکتهٔ موبایل و دسکتاپ |
 | :--- | :--- | :--- |
 | `/.obsidian/workspace*.json` و `/.obsidian/community-plugins.json` | جلوگیری از تداخل تب‌های باز و وضعیت فعال پلاگین‌ها | در اندروید `OBSIVIUM Quick Capture` و `OBSIVIUM Dates` را روشن کنید |
-| `plugins/*/data.json`، `omnisearch/*.data`، `cache/`، `/.smart-*` | داده‌ها و کش سنگین جست‌وجوی هر دستگاه | ایندکس‌ها به‌طور محلی در هر دستگاه ساخته می‌شوند |
+| `/.obsidian/plugins/obsivium/data.json`، `/.obsidian/plugins/smart-connections/data.json`، `/.obsidian/plugins/omnisearch/*.data`، `/.obsidian/plugins/omnisearch/cache/`، `/.obsidian/plugins/text-extractor/data.json`، `/.smart-env/`، `/.smart-connections/` | داده‌ها و کش سنگین جست‌وجوی هر دستگاه | ایندکس‌ها به‌طور محلی در هر دستگاه ساخته می‌شوند |
 | `.trash`، `.env`، `.env.*`، `*.tmp` | حذف اسرار، زباله و فایل‌های موقت `.ocr-*.tmp` | فایل `.env` بیرون والت می‌ماند و فایل‌های موقت سینک نمی‌شوند |
 | `(?d).DS_Store`، `(?d)Thumbs.db`، `(?d)desktop.ini` | متادیتای سیستم‌عامل | پیشوند `(?d)` اجازهٔ پاک‌سازی خودکار پوشهٔ خالی را می‌دهد |
 
@@ -363,18 +407,18 @@ python .\scripts\pdf_to_md.py "obsivium\90 Attachments\PDFs\lecture-01.pdf" --fo
 > نشانگر `obsivium/.stfolder` را هرگز پاک نکنید، پوشه را روی **Send & Receive** با **File Versioning** فعال بگذارید و هم‌زمان دو ابزار همگام‌سازی را روی یک پوشه اجرا نکنید.
 
 **پروتکل ۵ مرحله‌ای رفع `sync-conflict` بدون از دست دادن یادداشت:**
-1. همگام‌سازی پوشه را در Syncthing متوقف (**Pause**) کنید، فایل‌های درگیر را در Obsidian ببندید و بکاپ فوری بگیرید (`.\Backup-Vault.ps1 -VaultPath "<VaultPath>"`).
+1. همگام‌سازی پوشه را در Syncthing متوقف (**Pause**) کنید، فایل‌های درگیر را در Obsidian ببندید و بکاپ فوری بگیرید (`powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Backup-Vault.ps1" -VaultPath "<VaultPath>" -BackupDir "<BackupDir>"`؛ `-ExecutionPolicy Bypass` برای اجرای اسکریپت‌های محلیِ مورد اعتماد است).
 2. تمام فایل‌های تعارض را بیابید: `Get-ChildItem -LiteralPath "<VaultPath>" -Recurse -Force -Filter "*sync-conflict*"`.
 3. با `Compare-Object` نسخهٔ اصلی و فایل تعارض را مقایسه کنید (`Compare-Object (Get-Content "<main>.md") (Get-Content "<conflict>.md")`)؛ به‌خصوص به `date`، `date_shamsi`، `related` و در یادداشت‌های OCR به `extracted_pages` توجه کنید.
 4. تغییرات هر دو نسخه را دستی در فایل اصلی ادغام کنید، از سلامت YAML مطمئن شوید و سپس فایل `*sync-conflict-*` را حذف کنید تا دوباره ایندکس یا سینک نشود.
 5. همگام‌سازی را **Resume** کنید و مطمئن شوید وضعیت هر دو دستگاه `Up to Date` شده و تعارض تازه‌ای ایجاد نمی‌شود.
 
 **بکاپ دستی، زمان‌بندی هفتگی و بررسی `.sha256` (`Backup-Vault.ps1`):**
-اسکریپت بکاپ فایل‌های `.env`، `.env.*`، `.trash`، `.stversions`، `.smart-env`، `.stfolder*` و `*.tmp` را حذف کرده و `.stignore` و ۱۱ `.gitkeep` را حفظ می‌کند (در صورت انتخاب مسیر بکاپ داخل خود والت یا وجود پیوند `ReparsePoint` عمداً متوقف می‌شود):
+اسکریپت بکاپ فایل‌های `.env`، `.env.*`، `.trash`، `.stversions`، `.smart-env`، `.stfolder*` و `*.tmp` را حذف کرده و `.stignore` و ۱۱ `.gitkeep` را حفظ می‌کند (در صورت انتخاب مسیر بکاپ داخل خود والت یا وجود پیوند `ReparsePoint` عمداً متوقف می‌شود؛ فلگ `-ExecutionPolicy Bypass` برای اجرای اسکریپت‌های محلیِ مورد اعتماد است):
 
 ```powershell
 # بکاپ دستی بیرون از پوشهٔ والت
-.\Backup-Vault.ps1 -VaultPath "<VaultPath>" -BackupDir "<BackupDir>"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Backup-Vault.ps1" -VaultPath "<VaultPath>" -BackupDir "<BackupDir>"
 
 # تایید یکپارچگی فایل بکاپ و استخراج برای بازیابی
 $ZipPath = "<BackupDir>\OBSIVIUM-backup-YYYYMMDD-HHMMSS.zip"

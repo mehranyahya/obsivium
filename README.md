@@ -27,7 +27,7 @@
 
 1. Download and extract `obsivium.zip` from the [Latest Release](https://github.com/mehranyahya/obsivium/releases/latest). Keep your live Syncthing vault **outside** the Git working tree (for example, `<VaultPath>`).
 2. In [Obsidian](https://obsidian.md/download), choose **Open folder as vault** and select the extracted `obsivium` folder, then click **Trust author and enable plugins**. Start at [00 Home.md](obsivium/00%20Home.md) and see the built-in Persian user guide at [Obsivium Manual.md](obsivium/99%20System/Reference/Obsivium%20Manual.md).
-3. *(Optional repository helper)* From a repository checkout, run [Start-Setup.bat](Start-Setup.bat) (for an in-repo vault) or run [Setup-Windows.ps1](Setup-Windows.ps1) with an absolute `-VaultPath` pointing to your external live vault (`.\Setup-Windows.ps1 -VaultPath "<VaultPath>"`) to install **Omnisearch** and **Text Extractor** and copy `obsivium/.stignore` to the clipboard for Android Syncthing setup.
+3. *(Optional repository helper)* From a repository checkout, run [Start-Setup.bat](Start-Setup.bat) (targets only the in-repo `obsivium/` folder) or, for any external live vault, run [Setup-Windows.ps1](Setup-Windows.ps1) with an absolute `-VaultPath` (`powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Setup-Windows.ps1" -VaultPath "<VaultPath>"`; `-ExecutionPolicy Bypass` is intended for trusted local scripts) to install **Omnisearch** and **Text Extractor** and copy `obsivium/.stignore` to the clipboard for Android Syncthing setup.
 4. *(Optional repository helper)* Import [web-clipper-inbox.json](web-clipper-inbox.json) into [Obsidian Web Clipper](https://obsidian.md/clipper) so web pages save straight to `00 Inbox/`.
 
 ## Daily Workflows
@@ -37,22 +37,22 @@
 | Quick Capture | `Ctrl+Shift+Space` (or mobile pull-down action) creates an Inbox note with `date` & `date_shamsi` |
 | Expand Inbox Note | `Ctrl+Alt+X` (or mobile toolbar button) runs **Expand Note** (`obsivium:expand-note`) to choose a target entity, merge template properties/sections, and move cleanly |
 | Daily Note | `Ctrl+Alt+D` runs **Open Today's Daily Note** (`ivium-dates:open-dual-daily`), creating `10 Daily/YYYY-MM-DD.md` with `date_shamsi` in properties and `aliases` |
-| Course & Session | Use `New Course` inside a `term` (`<Term> - ...`) and `New Session` inside a `course` (auto-increments `session_no`) |
+| Course & Session | Use `New Course` inside a `term` (`T4` → pre-fills `T4 - `, e.g. `T4 - Algorithms`; `T<N>` is a naming convention, and the plugin copies the actual term basename verbatim) and `New Session` inside a `course` (`T4 - Algorithms - Session 01`, auto-incrementing `session_no`) |
 | Insert RLM | Run **Insert RLM** (`obsivium:insert-rlm`) to toggle `\u200F` after Markdown prefixes (`>`, `#`, `-`, `1.`, `- [ ]`) on the current line or selection |
-| Search & Move | `Ctrl+O` (Quick Switcher), `Ctrl+Shift+F` (Search), `Ctrl+Alt+F` (Omnisearch), `Ctrl+M` (Move file) |
+| Search & Move | `Ctrl+O` (Quick Switcher), `Ctrl+Shift+F` (Search), `Ctrl+Alt+F` (Omnisearch — requires installing and enabling **Omnisearch** separately; its executable files are not bundled in `obsivium.zip`), `Ctrl+M` (Move file) |
 
 ## PDFs, NotebookLM & Selective OCR
 
 1. `obsivium/90 Attachments/PDFs/` acts as an **opt-in batch OCR queue** when running [scripts/pdf_to_md.py](scripts/pdf_to_md.py) without a file path argument — store PDFs there selectively if you want batch extraction, or pass an explicit single PDF path.
 2. Use **PDF++** (if installed) for page links/annotations, or upload heavy textbooks to **NotebookLM** for Q&A while linking key notes back to `50 Library/`.
-3. *(Optional repository helper)* For scanned or reversed-text (`pdf.js`) Persian/English PDFs that need clean searchable local text, place sibling `scripts/` and `.env` beside your live vault directory (or use a full repository checkout where [scripts/pdf_to_md.py](scripts/pdf_to_md.py) sits beside `obsivium/`), then run **Extract PDF Text** (`obsivium:extract-pdf-md`) on Desktop or run [scripts/pdf_to_md.py](scripts/pdf_to_md.py) ([CLI guide](scripts/README.md)). Outputs save atomically into `obsivium/50 Library/PDF Extracts/` and stay excluded from dashboard `.base` views.
+3. *(Optional repository helper)* For scanned or reversed-text (`pdf.js`) Persian/English PDFs that need clean searchable local text, keep your live vault folder named `obsivium/` alongside sibling `scripts/` and `.env` under a shared parent directory (`scripts/pdf_to_md.py` hardcodes the sibling `obsivium/` directory name — renaming the live vault folder causes default outputs to miss your vault and create a new `obsivium/` directory), run `pip install -r scripts/requirements.txt` from that shared parent directory, and reload Obsidian after adding [scripts/pdf_to_md.py](scripts/pdf_to_md.py) so **Extract PDF Text** (`obsivium:extract-pdf-md`) registers on plugin load; or run [scripts/pdf_to_md.py](scripts/pdf_to_md.py) directly ([CLI guide](scripts/README.md)). Existing extracts update atomically via `.ocr-*.tmp` + `os.replace()`, while new files publish atomically via hard link (`os.link`) or fall back to direct exclusive no-overwrite creation (`O_CREAT | O_EXCL`) when hard links are unsupported, saving into `obsivium/50 Library/PDF Extracts/` and staying excluded from dashboard `.base` views.
 
 ## Sync & Backups
 
 - Keep your live Syncthing vault (`obsivium/`) **outside** the Git working tree (with sibling `scripts/` and `.env` if using Desktop OCR), and sync it between Windows and Android with **Syncthing / Syncthing-Fork** or **Remotely Save**; see [Sync and Recovery.md](obsivium/99%20System/Reference/Sync%20and%20Recovery.md).
 - `.gitignore`, `obsivium/.stignore`, and [Backup-Vault.ps1](Backup-Vault.ps1) exclude `.env`, `.env.*` (at any depth), and `.trash` (and `.gitignore` keeps personal notes/attachments out of Git while tracking the 11 `.gitkeep` files).
-- *(Optional repository helper)* Create dated external backups anytime from PowerShell using [Backup-Vault.ps1](Backup-Vault.ps1) in the repository root, passing an absolute `-VaultPath` for your live vault:
+- *(Optional repository helper)* Create dated external backups anytime from PowerShell using [Backup-Vault.ps1](Backup-Vault.ps1) in the repository root, passing an absolute `-VaultPath` and `-BackupDir` (`-ExecutionPolicy Bypass` is intended for trusted local scripts):
   ```powershell
-  .\Backup-Vault.ps1 -VaultPath "<VaultPath>"
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Backup-Vault.ps1" -VaultPath "<VaultPath>" -BackupDir "<BackupDir>"
   ```
 - For AI assistant collaboration in the repository root, see [AGENTS.md](AGENTS.md).
