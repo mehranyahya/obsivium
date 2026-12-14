@@ -2,7 +2,7 @@
 
 **An English-first, smart-BiDi Obsidian vault for coursework, projects, knowledge, and reading — offline-ready on Windows and Android.** All notes stay plain Markdown inside `obsivium/`, with dual Gregorian/Jalali dates, Obsidian Bases dashboards, `PDF++` / `NotebookLM` / selective OCR workflows, and zero external API requirements for daily note-taking.
 
-[Latest Release](https://github.com/mehranyahya/obsivium/releases/latest) · [Vault Home](obsivium/00%20Home.md) · [Sync & Recovery Guide](obsivium/99%20System/Reference/Sync%20and%20Recovery.md)
+[Latest Release](https://github.com/mehranyahya/obsivium/releases/latest) · [Vault Home](obsivium/00%20Home.md) · [Persian Manual](obsivium/99%20System/Reference/Obsivium%20Manual.md) · [Sync & Recovery Guide](obsivium/99%20System/Reference/Sync%20and%20Recovery.md)
 
 ## Vault Architecture
 
@@ -25,9 +25,9 @@
 
 ## Getting Started on Windows
 
-1. Download and extract `obsivium.zip` from the [Latest Release](https://github.com/mehranyahya/obsivium/releases/latest). Keep your live Syncthing vault **outside** the Git working tree (for example, `C:\Vaults\obsivium\`).
-2. In [Obsidian](https://obsidian.md/download), choose **Open folder as vault** and select the extracted `obsivium` folder, then click **Trust author and enable plugins**. Start at [00 Home.md](obsivium/00%20Home.md).
-3. *(Optional repository helper)* From a repository checkout, run [Start-Setup.bat](Start-Setup.bat) (for an in-repo vault) or run [Setup-Windows.ps1](Setup-Windows.ps1) with an absolute `-VaultPath` pointing to your external live vault (`.\Setup-Windows.ps1 -VaultPath "C:\Vaults\obsivium"`) to install **Omnisearch** and **Text Extractor** and copy `obsivium/.stignore` to the clipboard for Android Syncthing setup.
+1. Download and extract `obsivium.zip` from the [Latest Release](https://github.com/mehranyahya/obsivium/releases/latest). Keep your live Syncthing vault **outside** the Git working tree (for example, `<VaultPath>`).
+2. In [Obsidian](https://obsidian.md/download), choose **Open folder as vault** and select the extracted `obsivium` folder, then click **Trust author and enable plugins**. Start at [00 Home.md](obsivium/00%20Home.md) and see the built-in Persian user guide at [Obsivium Manual.md](obsivium/99%20System/Reference/Obsivium%20Manual.md).
+3. *(Optional repository helper)* From a repository checkout, run [Start-Setup.bat](Start-Setup.bat) (for an in-repo vault) or run [Setup-Windows.ps1](Setup-Windows.ps1) with an absolute `-VaultPath` pointing to your external live vault (`.\Setup-Windows.ps1 -VaultPath "<VaultPath>"`) to install **Omnisearch** and **Text Extractor** and copy `obsivium/.stignore` to the clipboard for Android Syncthing setup.
 4. *(Optional repository helper)* Import [web-clipper-inbox.json](web-clipper-inbox.json) into [Obsidian Web Clipper](https://obsidian.md/clipper) so web pages save straight to `00 Inbox/`.
 
 ## Daily Workflows
@@ -53,6 +53,6 @@
 - `.gitignore`, `obsivium/.stignore`, and [Backup-Vault.ps1](Backup-Vault.ps1) exclude `.env`, `.env.*` (at any depth), and `.trash` (and `.gitignore` keeps personal notes/attachments out of Git while tracking the 11 `.gitkeep` files).
 - *(Optional repository helper)* Create dated external backups anytime from PowerShell using [Backup-Vault.ps1](Backup-Vault.ps1) in the repository root, passing an absolute `-VaultPath` for your live vault:
   ```powershell
-  .\Backup-Vault.ps1 -VaultPath "C:\Vaults\obsivium"
+  .\Backup-Vault.ps1 -VaultPath "<VaultPath>"
   ```
 - For AI assistant collaboration in the repository root, see [AGENTS.md](AGENTS.md).

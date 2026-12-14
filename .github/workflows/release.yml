@@ -61,6 +61,7 @@ jobs:
             "obsivium/99 System/Dashboards/Library.md"
             "obsivium/99 System/Dashboards/Projects.md"
             "obsivium/99 System/Dashboards/University.md"
+            "obsivium/99 System/Reference/Obsivium Manual.md"
             "obsivium/99 System/Reference/Sync and Recovery.md"
             "obsivium/99 System/Templates/01 Knowledge.md"
             "obsivium/99 System/Templates/02 Topic.md"
@@ -115,13 +116,13 @@ jobs:
           expected_sorted=$(LC_ALL=C sort "$RUNNER_TEMP/expected-files.txt")
 
           count=$(printf '%s\n' "$actual_sorted" | wc -l | tr -d '[:space:]')
-          if [ "$count" -ne 55 ]; then
-            echo "Expected exactly 55 entries in obsivium.zip, found $count" >&2
+          if [ "$count" -ne 56 ]; then
+            echo "Expected exactly 56 entries in obsivium.zip, found $count" >&2
             exit 1
           fi
 
           if ! diff -u <(printf '%s\n' "$expected_sorted") <(printf '%s\n' "$actual_sorted"); then
-            echo "Archive contents do not match explicit 55-file allowlist" >&2
+            echo "Archive contents do not match explicit 56-file allowlist" >&2
             exit 1
           fi
 
@@ -129,8 +130,8 @@ jobs:
           rm -rf "$verify_dir"
           unzip -q "$zip_path" -d "$verify_dir"
           extracted_count=$(find "$verify_dir" -type f | wc -l | tr -d '[:space:]')
-          if [ "$extracted_count" -ne 55 ]; then
-            echo "Expected 55 extracted files, found $extracted_count" >&2
+          if [ "$extracted_count" -ne 56 ]; then
+            echo "Expected 56 extracted files, found $extracted_count" >&2
             exit 1
           fi
           cmp -s "LICENSE" "$verify_dir/obsivium/LICENSE"
