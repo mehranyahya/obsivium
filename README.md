@@ -41,6 +41,16 @@
 | Insert RLM | Run **Insert RLM** (`obsivium:insert-rlm`) to toggle `\u200F` after Markdown prefixes (`>`, `#`, `-`, `1.`, `- [ ]`) on the current line or selection |
 | Search & Move | `Ctrl+O` (Quick Switcher), `Ctrl+Shift+F` (Search), `Ctrl+Alt+F` (Omnisearch — requires installing and enabling **Omnisearch** separately; its executable files are not bundled in `obsivium.zip`), `Ctrl+M` (Move file) |
 
+### Read-Only Inbox Triage
+
+[TRIAGE_SPEC.md](./TRIAGE_SPEC.md) defines a strictly **read-only** workflow for AI-assisted batch triage of `00 Inbox/`. `99 System/` is the single source of truth for folders and YAML schemas.
+
+The agent has no write, delete, or shell permissions. It treats note content as untrusted data to prevent prompt injection, skips private or sensitive notes, and prefers linking over merging.
+
+1. Copy `TRIAGE_SPEC.md` outside the live vault and synced folders. Replace `[VAULT_PATH]` in the copy with your local vault path.
+2. Run a local AI agent in **read-only** mode with auto-approve and auto-run disabled. Point it to the copy for a prioritized Persian report (`Move` → `Move + Link` → `Merge Candidate` → `Defer`), merge drafts, and relative-path warnings.
+3. Review and apply changes in Obsidian to preserve internal links and sync integrity. Use `Ctrl+M` for moves, `Ctrl+Alt+X` for template properties, and **Note Composer** for merges.
+
 ## PDFs, NotebookLM & Selective OCR
 
 1. `obsivium/90 Attachments/PDFs/` acts as an **opt-in batch OCR queue** when running [scripts/pdf_to_md.py](scripts/pdf_to_md.py) without a file path argument — store PDFs there selectively if you want batch extraction, or pass an explicit single PDF path.
