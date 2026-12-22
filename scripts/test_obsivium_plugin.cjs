@@ -1204,9 +1204,14 @@ test('detectLineDirection handles Persian/English majority, wikilinks, HTML, inl
   assert.equal(detectLineDirection('`only_code` #tag https://example.com'), null);
   assert.equal(detectLineDirection('   '), null);
 
-  // Mixed title majority + tie-breaker
+  // Mixed title: first strong RTL wins even when English is longer; LTR-first falls back to count
   assert.equal(detectLineDirection('تحلیل الگوریتم QuickSort'), 'rtl');
-  assert.equal(detectLineDirection('الگوریتم QuickSort Implementation Guide'), 'ltr');
+  assert.equal(detectLineDirection('الگوریتم QuickSort Implementation Guide'), 'rtl');
+  assert.equal(detectLineDirection('QuickSort Implementation Guide الگوریتم'), 'ltr');
+  assert.equal(
+    detectLineDirection('در این سیستم از Bidirectional Text Resolution Algorithm استفاده می‌شود'),
+    'rtl',
+  );
 
   // Explicit RLM / LRM overrides take priority after stacked prefixes
   assert.equal(detectLineDirection('\u200FHello English world'), 'rtl');
@@ -2023,11 +2028,13 @@ test('Auto-BiDi performance on 20k lines and Live Preview vs Reading View link-t
   const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
   const { detectLineDirection, computeLineDirections } = CapturePlugin;
 
-  // 1) BiDi Editor vs Reading View link-text parity
+  // 1) BiDi Editor vs Reading View link-text parity (first strong RTL wins; LTR-first falls back to counts)
   const mixedEnLink = 'بخوانید [Introduction to Computer Science](https://example.org/)';
+  const ltrFirstEnLink = 'Read [Introduction to Computer Science](https://example.org/) بخوانید';
   const mixedFaLink = 'بخوانید [مقدمه علوم کامپیوتر](https://example.org/course)';
   const bareEnUrl = 'لینک https://example.org/very/long/english/path/here';
-  assert.equal(detectLineDirection(mixedEnLink), 'ltr');
+  assert.equal(detectLineDirection(mixedEnLink), 'rtl');
+  assert.equal(detectLineDirection(ltrFirstEnLink), 'ltr');
   assert.equal(detectLineDirection(mixedFaLink), 'rtl');
   assert.equal(detectLineDirection(bareEnUrl), 'rtl');
 
@@ -2122,6 +2129,17 @@ test('Auto-BiDi performance on 20k lines and Live Preview vs Reading View link-t
       }),
     ],
   });
+  const pLtrFirst = makeMockNode('p', {
+    children: [
+      { nodeType: 3, nodeValue: 'Read ' },
+      makeMockNode('a', {
+        classes: ['external-link'],
+        attrs: { href: 'https://example.org/' },
+        text: 'Introduction to Computer Science',
+      }),
+      { nodeType: 3, nodeValue: ' بخوانید' },
+    ],
+  });
   const pFa = makeMockNode('p', {
     children: [
       { nodeType: 3, nodeValue: 'بخوانید ' },
@@ -2142,8 +2160,9 @@ test('Auto-BiDi performance on 20k lines and Live Preview vs Reading View link-t
       }),
     ],
   });
-  capturedPostProcessor(makeMockNode('div', { children: [pEn, pFa, pBare] }));
-  assert.equal(pEn.attrs.dir, 'ltr');
+  capturedPostProcessor(makeMockNode('div', { children: [pEn, pLtrFirst, pFa, pBare] }));
+  assert.equal(pEn.attrs.dir, 'rtl');
+  assert.equal(pLtrFirst.attrs.dir, 'ltr');
   assert.equal(pFa.attrs.dir, 'rtl');
   assert.equal(pBare.attrs.dir, 'rtl');
 
@@ -3173,4 +3192,473 @@ test('Expand Note rejects multi-course Session, catches concurrent session_no mi
     true,
   );
   env.app.fileManager.renameFile = origRename;
+});
+
+test('Live Auto-BiDi: bilingual glossary cohesion, stripNonProseTokens, analyzeLineDirection, viewport tail scan, nested lists, blockquotes, and cssclasses opt-out/opt-in', () => {
+  const env = createObsidianMock({ isDesktopApp: false });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const {
+    stripNonProseTokens,
+    analyzeLineDirection,
+    detectLineDirection,
+    computeLineDirections,
+    applyReadingAutoBidi,
+  } = CapturePlugin;
+
+  // 1) stripNonProseTokens cleans formatting noise, escaped task prefixes, double-backtick code, URLs, tags, punctuation, and emojis
+  const noisy = '> - \\[ \\] **RUN** : ~~old~~ `inline` ``nested `code` `` https://example.org/path #exam 🔥 *ریشهٔ ترکیبی*؟';
+  const cleaned = stripNonProseTokens(noisy);
+  assert.equal(cleaned.includes('inline'), false);
+  assert.equal(cleaned.includes('nested'), false);
+  assert.equal(cleaned.includes('https'), false);
+  assert.equal(cleaned.includes('exam'), false);
+  assert.equal(cleaned.includes('**'), false);
+  assert.equal(cleaned.includes('~~'), false);
+  assert.equal(cleaned.includes('🔥'), false);
+  assert.equal(cleaned.includes('؟'), false);
+  assert.equal(cleaned.includes('RUN'), true);
+  assert.equal(cleaned.includes('ریشهٔ'), true);
+  assert.equal(cleaned.includes('ترکیبی'), true);
+
+  // Neutral punctuation/digits/emojis alone -> null
+  assert.equal(detectLineDirection('🔥 ۱۲۳ ۴۵۶ ،؛؟ — ***'), null);
+  assert.equal(detectLineDirection('Hello؟'), 'ltr');
+
+  // 2) analyzeLineDirection metadata structure
+  const vanMeta = analyzeLineDirection('- [ ] **VAN** : to honour — *ریشه ترکیبی*');
+  assert.equal(vanMeta.isListItem, true);
+  assert.equal(vanMeta.explicitDir, null);
+  assert.equal(vanMeta.rtlCount, 10);
+  assert.equal(vanMeta.ltrCount, 11);
+  assert.equal(vanMeta.baseDir, 'ltr');
+
+  const runMeta = analyzeLineDirection('- [ ] **RUN** : bright — *ریشه ترکیبی*');
+  assert.equal(runMeta.isListItem, true);
+  assert.equal(runMeta.explicitDir, null);
+  assert.equal(runMeta.rtlCount, 10);
+  assert.equal(runMeta.ltrCount, 9);
+  assert.equal(runMeta.baseDir, 'rtl');
+
+  const lrmMeta = analyzeLineDirection('- [ ] \u200Eسلام دنیا');
+  assert.equal(lrmMeta.isListItem, true);
+  assert.equal(lrmMeta.explicitDir, 'ltr');
+  assert.equal(lrmMeta.baseDir, 'ltr');
+  assert.ok(lrmMeta.rtlCount > 0);
+
+  const rlmMeta = analyzeLineDirection('- [ ] \u200FHello world');
+  assert.equal(rlmMeta.isListItem, true);
+  assert.equal(rlmMeta.explicitDir, 'rtl');
+  assert.equal(rlmMeta.baseDir, 'rtl');
+  assert.ok(rlmMeta.ltrCount > 0);
+
+  // 3) Bilingual glossary list cohesion: ALL 10 entries resolve to 'rtl' with zero ping-pong
+  const glossaryLines = [
+    '- [ ] **RUN** : bright — *ریشه ترکیبی*',
+    '- [ ] **SAR** : head or chief — *ریشه ترکیبی*',
+    '- [ ] **SEM** : sign or mark — *ریشه ترکیبی*',
+    '- [ ] **SRI** : light and glory — *ریشه ترکیبی*',
+    '- [ ] **SUR** : to shine brightly — *ریشه ترکیبی*',
+    '- [ ] **TAV** : power and strength — *ریشه ترکیبی*',
+    '- [ ] **VAH** : good and noble — *ریشه ترکیبی*',
+    '- [ ] **VAN** : to honour — *ریشه ترکیبی*',
+    '- [ ] **HONER** : craft and skill — *ریشه ترکیبی*',
+    '- [ ] **CHISA** : wise counsel — *ریشه ترکیبی*',
+  ];
+  assert.deepEqual(computeLineDirections(glossaryLines), new Array(10).fill('rtl'));
+
+  // Same cohesion works with escaped checkboxes and optional single blank lines between items
+  const looseGlossary = [
+    '- \\[ \\] **RUN** : bright — *ریشه ترکیبی*',
+    '',
+    '- \\[x\\] **VAN** : to honour — *ریشه ترکیبی*',
+    '',
+    '- [ ] **HONER** : craft and skill — *ریشه ترکیبی*',
+  ];
+  assert.deepEqual(computeLineDirections(looseGlossary), ['rtl', null, 'rtl', null, 'rtl']);
+
+  // Pure English item inside an RTL-dominant list stays 'ltr', and explicit LRM/RLM overrides ALWAYS win
+  const mixedListWithOverrides = [
+    '- [ ] **RUN** : bright — *ریشه ترکیبی*',
+    '- [ ] **VAN** : to honour — *ریشه ترکیبی*',
+    '- [ ] Pure English note with no Persian',
+    '- [ ] \u200E**SUR** : override to LTR — *ریشه ترکیبی*',
+    '',
+    '',
+    '- First pure English item',
+    '- Second pure English item',
+    '- Third pure English item',
+    '- \u200FExplicit RTL override inside English list',
+  ];
+  assert.deepEqual(computeLineDirections(mixedListWithOverrides), [
+    'rtl',
+    'rtl',
+    'ltr',
+    'ltr',
+    null,
+    null,
+    'ltr',
+    'ltr',
+    'ltr',
+    'rtl',
+  ]);
+
+  // 4) Strict block boundaries: frontmatter, fences, math, headings, HR, tables, callouts, and non-indented paragraphs
+  const boundedDoc = [
+    '---',
+    'type: knowledge',
+    '---',
+    '- آیتم اول فارسی',
+    '- آیتم دوم فارسی',
+    '## بخش جدید',
+    '- [ ] **VAN** : to honour — *ریشه ترکیبی*',
+    '---',
+    '```markdown',
+    '- فارسی داخل کد',
+    '```',
+    '$$',
+    '- فارسی داخل ریاضی',
+    '$$',
+    'پاراگراف عادی فارسی',
+    '- [ ] **HONER** : craft and skill — *ریشه ترکیبی*',
+    '- Pure English sibling',
+  ];
+  assert.deepEqual(computeLineDirections(boundedDoc), [
+    null,
+    null,
+    null,
+    'rtl',
+    'rtl',
+    'rtl',
+    'ltr', // isolated after heading -> VAN standalone is LTR
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    'rtl',
+    'ltr', // isolated after normal paragraph -> HONER standalone is LTR
+    'ltr',
+  ]);
+
+  // 5) Long Persian sentence containing long English technical phrase -> 'rtl'
+  const mixedSentence = 'در این سیستم از Bidirectional Text Resolution Algorithm استفاده می‌شود';
+  assert.equal(detectLineDirection(mixedSentence), 'rtl');
+
+  // 6) CM6 ViewPlugin: viewport-boundary list cohesion + cssclasses (.ivium-ltr / .ivium-rtl) + live mode toggle
+  function makeMockDoc(lines) {
+    const entries = [];
+    let pos = 0;
+    for (const text of lines) {
+      entries.push({ from: pos, to: pos + text.length, text });
+      pos += text.length + 1;
+    }
+    return {
+      lines: lines.length,
+      length: Math.max(0, pos - 1),
+      line: n => ({ number: n, ...entries[n - 1] }),
+      lineAt: p => {
+        for (let i = 0; i < entries.length; i++) {
+          if (p <= entries[i].to || i === entries.length - 1) {
+            return { number: i + 1, ...entries[i] };
+          }
+        }
+        return { number: 1, from: 0, to: 0, text: '' };
+      },
+    };
+  }
+  class MockRangeSetBuilder {
+    constructor() { this.items = []; }
+    add(from, to, val) { this.items.push({ from, to, val }); }
+    finish() { return this.items; }
+  }
+  function makeMockDomNode(tagName, { classes = [], attrs = {}, children = [], text = null } = {}) {
+    const clsSet = new Set(classes);
+    const node = {
+      nodeType: 1,
+      tagName: tagName.toUpperCase(),
+      attrs: { ...attrs },
+      childNodes: [],
+      parentElement: null,
+      parentNode: null,
+      classList: {
+        add: c => clsSet.add(c),
+        remove: c => clsSet.delete(c),
+        contains: c => clsSet.has(c),
+      },
+      getAttribute: k => (Object.hasOwn(node.attrs, k) ? node.attrs[k] : null),
+      setAttribute: (k, v) => { node.attrs[k] = String(v); },
+      removeAttribute: k => { delete node.attrs[k]; },
+      matches: sel => sel.split(',').some(s => {
+        const t = s.trim();
+        return t.startsWith('.') ? clsSet.has(t.slice(1)) : node.tagName.toLowerCase() === t.toLowerCase();
+      }),
+      closest: sel => {
+        for (let cur = node; cur; cur = cur.parentElement) {
+          if (cur.matches(sel)) return cur;
+        }
+        return null;
+      },
+      querySelectorAll: sel => {
+        const out = [];
+        const walk = cur => {
+          for (const ch of cur.childNodes) {
+            if (ch.nodeType === 1) {
+              if (ch.matches(sel)) out.push(ch);
+              walk(ch);
+            }
+          }
+        };
+        walk(node);
+        return out;
+      },
+      get textContent() {
+        return node.childNodes.map(c => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join('');
+      },
+    };
+    const kids = text !== null ? [{ nodeType: 3, nodeValue: text }] : children;
+    for (const ch of kids) {
+      ch.parentElement = node;
+      ch.parentNode = node;
+      node.childNodes.push(ch);
+    }
+    return node;
+  }
+
+  const plugin = new CapturePlugin(env.app, {});
+  const originalLoad = Module._load;
+  Module._load = function patched(req, parent, isMain) {
+    if (req === '@codemirror/view') {
+      return {
+        Decoration: { none: [], line: spec => spec },
+        ViewPlugin: { fromClass: (cls, opts) => ({ cls, opts }) },
+      };
+    }
+    if (req === '@codemirror/state') return { RangeSetBuilder: MockRangeSetBuilder };
+    return originalLoad.call(this, req, parent, isMain);
+  };
+  try {
+    plugin.onload();
+  } finally {
+    Module._load = originalLoad;
+  }
+  const ViewPluginClass = plugin._editorExtensions[0].cls;
+
+  // Viewport ends on line 4 of a 10-line list: first 4 lines look LTR-majority if truncated,
+  // but lines 5..10 make the full list RTL-dominant!
+  const boundaryLines = [
+    '- [ ] **VAN** : to honour — *ریشه ترکیبی*',
+    '- [ ] **HONER** : craft and skill — *ریشه ترکیبی*',
+    '- [ ] Pure English one',
+    '- [ ] Pure English two',
+    '',
+    '- مورد فارسی پنجم',
+    '  ادامهٔ تورفته‌ی مورد پنجم',
+    '- مورد فارسی ششم',
+    '- مورد فارسی هفتم',
+    '- مورد فارسی هشتم',
+    '- مورد فارسی نهم',
+    '- مورد فارسی دهم',
+  ];
+  const boundaryDoc = makeMockDoc(boundaryLines);
+  const boundaryView = {
+    state: { doc: boundaryDoc },
+    visibleRanges: [{ from: boundaryDoc.line(1).from, to: boundaryDoc.line(4).to }],
+    dom: makeMockDomNode('div', { classes: ['cm-editor'] }),
+  };
+  const boundaryVp = new ViewPluginClass(boundaryView);
+  assert.deepEqual(
+    boundaryVp.decorations.map(d => d.val.attributes.dir),
+    ['rtl', 'rtl', 'ltr', 'ltr'],
+  );
+
+  // Live Preview .ivium-ltr returns empty decorations even on Persian lines + RLM prefix
+  const cssModeLines = [
+    '---',
+    'type: knowledge',
+    '---',
+    'Pure English line',
+    '\u200ELRM English line',
+    '\u200FRLM English line',
+    'متن فارسی',
+    '```js',
+    'const x = 1;',
+    '```',
+    '$$',
+    'x^2 + 1',
+    '$$',
+    '---',
+    '| Col | ستون |',
+    '> [!note] Callout',
+    '- List item English',
+  ];
+  const cssModeDoc = makeMockDoc(cssModeLines);
+  const modeRoot = makeMockDomNode('div', { classes: ['ivium-ltr'] });
+  const modeChild = makeMockDomNode('div', { classes: ['cm-editor'] });
+  modeChild.parentElement = modeRoot;
+  modeRoot.childNodes.push(modeChild);
+  const modeView = {
+    state: { doc: cssModeDoc },
+    visibleRanges: [{ from: 0, to: cssModeDoc.length }],
+    dom: modeChild,
+  };
+  const modeVp = new ViewPluginClass(modeView);
+  assert.deepEqual(modeVp.decorations, []);
+
+  // Switching cssclasses from .ivium-ltr to .ivium-rtl rebuilds and forces non-technical lines to 'rtl' while respecting LRM
+  modeRoot.classList.remove('ivium-ltr');
+  modeRoot.classList.add('ivium-rtl');
+  modeVp.update({ docChanged: false, viewportChanged: false, view: modeView });
+  const byLine = new Map(modeVp.decorations.map(d => [cssModeDoc.lineAt(d.from).number, d.val.attributes.dir]));
+  assert.equal(byLine.get(1), undefined); // frontmatter ---
+  assert.equal(byLine.get(2), undefined); // frontmatter key
+  assert.equal(byLine.get(3), undefined); // frontmatter ---
+  assert.equal(byLine.get(4), 'rtl');     // Pure English line forced rtl
+  assert.equal(byLine.get(5), 'ltr');     // Explicit LRM respected
+  assert.equal(byLine.get(6), 'rtl');     // Explicit RLM
+  assert.equal(byLine.get(7), 'rtl');     // Persian
+  assert.equal(byLine.get(8), undefined); // fence open
+  assert.equal(byLine.get(9), undefined); // code line
+  assert.equal(byLine.get(10), undefined);// fence close
+  assert.equal(byLine.get(11), undefined);// math open
+  assert.equal(byLine.get(12), undefined);// math body
+  assert.equal(byLine.get(13), undefined);// math close
+  assert.equal(byLine.get(14), undefined);// HR
+  assert.equal(byLine.get(15), undefined);// table
+  assert.equal(byLine.get(16), undefined);// callout header
+  assert.equal(byLine.get(17), 'rtl');    // English list item forced rtl
+
+  // 7) Reading View: <ul>/<ol>/<blockquote> containers, nested sublist independence, loose list <p>, overrides, and .ivium-ltr/.ivium-rtl
+  const glossaryUl = makeMockDomNode('ul', {
+    children: [
+      makeMockDomNode('li', { text: 'RUN : bright — ریشه ترکیبی' }),
+      makeMockDomNode('li', { text: 'VAN : to honour — ریشه ترکیبی' }),
+      makeMockDomNode('li', { text: 'Pure English item' }),
+      makeMockDomNode('li', { text: '\u200EHONER : craft and skill — ریشه ترکیبی' }),
+    ],
+  });
+  const looseVanP = makeMockDomNode('p', { text: 'VAN : to honour — ریشه ترکیبی' });
+  const looseOl = makeMockDomNode('ol', {
+    children: [
+      makeMockDomNode('li', { children: [makeMockDomNode('p', { text: 'RUN : bright — ریشه ترکیبی' })] }),
+      makeMockDomNode('li', { children: [looseVanP] }),
+    ],
+  });
+  // English outer <ul> containing Persian nested <ul>: inner list must NOT pollute outer list vote!
+  const innerFaUl = makeMockDomNode('ul', {
+    children: [
+      makeMockDomNode('li', { text: 'مورد اول فارسی' }),
+      makeMockDomNode('li', { text: 'مورد دوم فارسی' }),
+      makeMockDomNode('li', { text: 'مورد سوم فارسی' }),
+    ],
+  });
+  const outerEnLiWithFaSub = makeMockDomNode('li', {
+    children: [{ nodeType: 3, nodeValue: 'English parent item' }, innerFaUl],
+  });
+  const outerEnUl = makeMockDomNode('ul', {
+    children: [
+      outerEnLiWithFaSub,
+      makeMockDomNode('li', { text: 'Second English sibling' }),
+      makeMockDomNode('li', { text: '\u200FExplicit RTL inside LTR list' }),
+    ],
+  });
+  // Persian outer <ul> containing English nested <ul>
+  const innerEnUl = makeMockDomNode('ul', {
+    children: [
+      makeMockDomNode('li', { text: 'Nested English 1' }),
+      makeMockDomNode('li', { text: 'Nested English 2' }),
+    ],
+  });
+  const outerFaUl = makeMockDomNode('ul', {
+    children: [
+      makeMockDomNode('li', {
+        children: [{ nodeType: 3, nodeValue: 'والد فارسی' }, innerEnUl],
+      }),
+    ],
+  });
+  // Blockquotes (including nested English quote inside Persian quote)
+  const innerEnBq = makeMockDomNode('blockquote', {
+    children: [makeMockDomNode('p', { text: 'Nested English quote' })],
+  });
+  const outerFaBq = makeMockDomNode('blockquote', {
+    children: [makeMockDomNode('p', { text: mixedSentence }), innerEnBq],
+  });
+  const pureEnBq = makeMockDomNode('blockquote', {
+    children: [makeMockDomNode('p', { text: 'Pure English blockquote' })],
+  });
+  const readingRoot = makeMockDomNode('div', {
+    children: [glossaryUl, looseOl, outerEnUl, outerFaUl, outerFaBq, pureEnBq],
+  });
+  applyReadingAutoBidi(readingRoot);
+
+  assert.equal(glossaryUl.attrs.dir, 'rtl');
+  assert.equal(glossaryUl.classList.contains('ivium-bidi-rtl'), true);
+  assert.equal(glossaryUl.classList.contains('ivium-bidi-ltr'), false);
+  assert.deepEqual(glossaryUl.childNodes.map(li => li.attrs.dir), ['rtl', 'rtl', 'ltr', 'ltr']);
+
+  assert.equal(looseOl.attrs.dir, 'rtl');
+  assert.equal(looseVanP.attrs.dir, 'rtl');
+
+  assert.equal(outerEnUl.attrs.dir, 'ltr');
+  assert.equal(outerEnUl.classList.contains('ivium-bidi-ltr'), true);
+  assert.equal(outerEnLiWithFaSub.attrs.dir, 'ltr');
+  assert.equal(outerEnUl.childNodes[2].attrs.dir, 'rtl'); // explicit RLM
+  assert.equal(innerFaUl.attrs.dir, 'rtl');
+  assert.deepEqual(innerFaUl.childNodes.map(li => li.attrs.dir), ['rtl', 'rtl', 'rtl']);
+
+  assert.equal(outerFaUl.attrs.dir, 'rtl');
+  assert.equal(innerEnUl.attrs.dir, 'ltr');
+  assert.deepEqual(innerEnUl.childNodes.map(li => li.attrs.dir), ['ltr', 'ltr']);
+
+  assert.equal(outerFaBq.attrs.dir, 'rtl');
+  assert.equal(outerFaBq.classList.contains('ivium-bidi-rtl'), true);
+  assert.equal(innerEnBq.attrs.dir, 'ltr');
+  assert.equal(pureEnBq.attrs.dir, 'ltr');
+
+  // Reading View .ivium-ltr clears injected directions and does not re-inject dir="rtl"
+  const ltrContainer = makeMockDomNode('div', { classes: ['ivium-ltr'], children: [readingRoot] });
+  readingRoot.parentElement = ltrContainer;
+  applyReadingAutoBidi(readingRoot);
+  assert.equal(glossaryUl.attrs.dir, undefined);
+  assert.equal(glossaryUl.classList.contains('ivium-bidi-rtl'), false);
+  assert.equal(outerFaBq.attrs.dir, undefined);
+
+  // Reading View .ivium-rtl forces English containers/prose to 'rtl', respects LRM, and skips technical nodes
+  const rtlP = makeMockDomNode('p', { text: 'English paragraph' });
+  const rtlLrmP = makeMockDomNode('p', { text: '\u200ELRM English paragraph' });
+  const rtlCode = makeMockDomNode('pre', { children: [makeMockDomNode('code', { text: 'const a = 1;' })] });
+  const rtlTableP = makeMockDomNode('table', { children: [makeMockDomNode('p', { text: 'Cell' })] });
+  const rtlEnOl = makeMockDomNode('ol', {
+    children: [makeMockDomNode('li', { text: 'English item' })],
+  });
+  const rtlContainer = makeMockDomNode('div', {
+    classes: ['ivium-rtl'],
+    children: [rtlP, rtlLrmP, rtlCode, rtlTableP, rtlEnOl],
+  });
+  applyReadingAutoBidi(rtlContainer);
+  assert.equal(rtlP.attrs.dir, 'rtl');
+  assert.equal(rtlLrmP.attrs.dir, 'ltr');
+  assert.equal(rtlCode.attrs.dir, undefined);
+  assert.equal(rtlTableP.childNodes[0].attrs.dir, undefined);
+  assert.equal(rtlEnOl.attrs.dir, 'rtl');
+  assert.equal(rtlEnOl.childNodes[0].attrs.dir, 'rtl');
+
+  // 8) CSS sanity check: ivium-rtl.css has balanced braces and contains expected selectors
+  const cssPath = path.join(REPO_ROOT, 'obsivium', '.obsidian', 'snippets', 'ivium-rtl.css');
+  const css = fs.readFileSync(cssPath, 'utf8');
+  let braceDepth = 0;
+  for (const ch of css) {
+    if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth--;
+    assert.ok(braceDepth >= 0, 'Unmatched closing brace in ivium-rtl.css');
+  }
+  assert.equal(braceDepth, 0, 'Unclosed brace in ivium-rtl.css');
+  assert.ok(css.includes('.HyperMD-list-line.ivium-bidi-rtl'));
+  assert.ok(css.includes('.HyperMD-quote.ivium-bidi-rtl'));
+  assert.ok(css.includes(':is(ul, ol).ivium-bidi-rtl'));
+  assert.ok(css.includes('blockquote.ivium-bidi-rtl'));
+  assert.ok(css.includes('.ivium-rtl'));
+  assert.ok(css.includes('.ivium-ltr'));
+  assert.ok(css.includes('@media (max-width: 600px)'));
 });

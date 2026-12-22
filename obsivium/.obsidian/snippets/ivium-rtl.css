@@ -11,6 +11,7 @@
   direction: rtl;
   unicode-bidi: isolate;
   text-align: right;
+  overflow-wrap: break-word;
 }
 
 .markdown-source-view.mod-cm6 .cm-line.ivium-bidi-ltr,
@@ -20,7 +21,213 @@
   text-align: left;
 }
 
+/* Live Preview RTL list geometry: neutralize LTR hanging indent/padding and prevent right-edge clipping. */
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.ivium-bidi-rtl {
+  box-sizing: border-box;
+  max-width: 100%;
+  direction: rtl;
+  unicode-bidi: isolate;
+  text-align: right;
+  text-indent: 0 !important;
+  padding-left: 0 !important;
+  padding-inline-end: 0 !important;
+  padding-right: 0.75em !important;
+  padding-inline-start: 0.75em !important;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.HyperMD-list-line-1.ivium-bidi-rtl {
+  padding-right: 0.75em !important;
+  padding-inline-start: 0.75em !important;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.HyperMD-list-line-2.ivium-bidi-rtl {
+  padding-right: 2.25em !important;
+  padding-inline-start: 2.25em !important;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.HyperMD-list-line-3.ivium-bidi-rtl {
+  padding-right: 3.75em !important;
+  padding-inline-start: 3.75em !important;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.HyperMD-list-line-4.ivium-bidi-rtl {
+  padding-right: 5.25em !important;
+  padding-inline-start: 5.25em !important;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.ivium-bidi-rtl :is(.cm-formatting-list, .cm-formatting-list-ul, .cm-formatting-list-ol, .list-bullet) {
+  margin-left: 0;
+  margin-right: 0;
+  margin-inline-start: 0;
+  margin-inline-end: 0.35em;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.ivium-bidi-rtl :is(.cm-formatting-list-ol, .cm-formatting-task) {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.ivium-bidi-rtl input.task-list-item-checkbox {
+  margin-left: 0.45em !important;
+  margin-right: 0 !important;
+  margin-inline-start: 0 !important;
+  margin-inline-end: 0.45em !important;
+  vertical-align: middle;
+}
+
+/* Neutralize orphan left-side CM6 indentation guides on RTL list lines. */
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.ivium-bidi-rtl .cm-indent,
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.ivium-bidi-rtl .cm-indent::before,
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.ivium-bidi-rtl .cm-hmd-list-indent::before,
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.ivium-bidi-rtl::before {
+  border-left: 0 !important;
+  border-inline-start: 0 !important;
+  background-image: none !important;
+  box-shadow: none !important;
+}
+
+/* Live Preview RTL blockquotes: flip border and padding cleanly to the right side. */
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-quote.ivium-bidi-rtl {
+  box-sizing: border-box;
+  max-width: 100%;
+  direction: rtl;
+  unicode-bidi: isolate;
+  text-align: right;
+  padding-left: 0 !important;
+  padding-inline-end: 0 !important;
+  padding-right: 1.25em !important;
+  padding-inline-start: 1.25em !important;
+  border-left: 0 !important;
+  border-inline-end: 0 !important;
+  border-right: var(--blockquote-border-thickness, 2px) solid var(--blockquote-border-color, var(--interactive-accent));
+  border-inline-start: var(--blockquote-border-thickness, 2px) solid var(--blockquote-border-color, var(--interactive-accent));
+}
+
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-quote.ivium-bidi-rtl::before,
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-quote.ivium-bidi-rtl .cm-blockquote-border {
+  display: none !important;
+  border-left: 0 !important;
+  border-inline-start: 0 !important;
+}
+
+/* Reading View RTL/LTR lists and blockquotes. */
+.markdown-rendered :is(ul, ol).ivium-bidi-rtl {
+  box-sizing: border-box;
+  max-width: 100%;
+  direction: rtl;
+  unicode-bidi: isolate;
+  text-align: right;
+  padding-left: 0;
+  padding-inline-end: 0;
+  padding-right: var(--list-indent, 2em);
+  padding-inline-start: var(--list-indent, 2em);
+  margin-inline-start: 0;
+}
+
+.markdown-rendered :is(ul, ol).ivium-bidi-ltr {
+  box-sizing: border-box;
+  max-width: 100%;
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+  padding-right: 0;
+  padding-inline-end: 0;
+  padding-left: var(--list-indent, 2em);
+  padding-inline-start: var(--list-indent, 2em);
+}
+
+.markdown-rendered li.ivium-bidi-rtl {
+  box-sizing: border-box;
+  max-width: 100%;
+  direction: rtl;
+  unicode-bidi: isolate;
+  text-align: right;
+  overflow-wrap: break-word;
+}
+
+.markdown-rendered :is(ul, ol).ivium-bidi-rtl > li.task-list-item,
+.markdown-rendered li.task-list-item.ivium-bidi-rtl {
+  list-style: none;
+  padding-left: 0;
+  padding-right: 0;
+  padding-inline-start: 0;
+  padding-inline-end: 0;
+  margin-left: 0;
+  margin-inline-start: 0;
+  text-indent: 0;
+}
+
+.markdown-rendered :is(ul, ol).ivium-bidi-rtl > li.task-list-item > input.task-list-item-checkbox,
+.markdown-rendered li.task-list-item.ivium-bidi-rtl > input.task-list-item-checkbox {
+  float: none;
+  margin-left: 0.45em;
+  margin-right: 0;
+  margin-inline-start: 0;
+  margin-inline-end: 0.45em;
+  vertical-align: middle;
+}
+
+.markdown-rendered :is(ul, ol).ivium-bidi-rtl > li::before,
+.markdown-rendered li.ivium-bidi-rtl::before,
+.markdown-rendered :is(ul, ol).ivium-bidi-rtl :is(ul, ol)::before {
+  border-left: 0;
+  border-inline-start: 0;
+  box-shadow: none;
+}
+
+.markdown-rendered li.ivium-bidi-rtl > :is(ul, ol).ivium-bidi-ltr {
+  padding-right: 0;
+  padding-left: var(--list-indent, 1.75em);
+  padding-inline-start: var(--list-indent, 1.75em);
+  padding-inline-end: 0;
+}
+
+.markdown-rendered blockquote.ivium-bidi-rtl {
+  box-sizing: border-box;
+  max-width: 100%;
+  direction: rtl;
+  unicode-bidi: isolate;
+  text-align: right;
+  border-left: 0;
+  border-inline-end: 0;
+  border-right: var(--blockquote-border-thickness, 2px) solid var(--blockquote-border-color, var(--interactive-accent));
+  border-inline-start: var(--blockquote-border-thickness, 2px) solid var(--blockquote-border-color, var(--interactive-accent));
+  padding-left: 0;
+  padding-inline-end: 0;
+  padding-right: 1.25em;
+  padding-inline-start: 1.25em;
+}
+
+.markdown-rendered blockquote.ivium-bidi-ltr {
+  box-sizing: border-box;
+  max-width: 100%;
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+  border-right: 0;
+  border-inline-end: 0;
+  border-left: var(--blockquote-border-thickness, 2px) solid var(--blockquote-border-color, var(--interactive-accent));
+  border-inline-start: var(--blockquote-border-thickness, 2px) solid var(--blockquote-border-color, var(--interactive-accent));
+  padding-right: 0;
+  padding-inline-end: 0;
+  padding-left: 1.25em;
+  padding-inline-start: 1.25em;
+}
+
+/* Inline technical isolation inside RTL lines (and general links). */
+.markdown-source-view.mod-cm6 .cm-line.ivium-bidi-rtl :is(.cm-inline-code, .cm-url, .cm-hmd-internal-link, .cm-link),
+.markdown-rendered .ivium-bidi-rtl :is(code, a.external-link, a.internal-link),
 .markdown-rendered :is(a.internal-link, a.external-link) {
+  unicode-bidi: isolate;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.ivium-bidi-rtl :is(.cm-inline-code, .cm-url),
+.markdown-rendered .ivium-bidi-rtl code {
+  direction: ltr;
   unicode-bidi: isolate;
 }
 
@@ -34,11 +241,21 @@
 /* Explicit strict LTR opt-out via cssclasses: [ivium-ltr]. */
 .ivium-ltr.markdown-source-view.mod-cm6 .cm-line,
 .ivium-ltr .markdown-source-view.mod-cm6 .cm-line,
-.ivium-ltr.markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, blockquote),
-.ivium-ltr .markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, blockquote) {
+.ivium-ltr.markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote),
+.ivium-ltr .markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote) {
   direction: ltr;
   unicode-bidi: isolate;
   text-align: left;
+}
+
+/* Explicit RTL opt-in via cssclasses: [ivium-rtl], preserving explicit LRM overrides and hard-LTR blocks. */
+.ivium-rtl.markdown-source-view.mod-cm6 .cm-line:not(.ivium-bidi-ltr, .HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout),
+.ivium-rtl .markdown-source-view.mod-cm6 .cm-line:not(.ivium-bidi-ltr, .HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout),
+.ivium-rtl.markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote):not(.ivium-bidi-ltr),
+.ivium-rtl .markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote):not(.ivium-bidi-ltr) {
+  direction: rtl;
+  unicode-bidi: isolate;
+  text-align: right;
 }
 
 /* Hard LTR isolation for technical blocks, metadata, Bases, and callout headers. */
@@ -46,6 +263,10 @@
 .markdown-source-view.mod-cm6 .cm-line :is(.cm-inline-code, .cm-table-widget),
 .markdown-source-view.mod-cm6 .cm-content :is(.HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout, .cm-inline-code, .cm-table-widget),
 .markdown-rendered.markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title),
+.ivium-rtl.markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title),
+.ivium-rtl .markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title),
+.ivium-rtl.markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title) :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote),
+.ivium-rtl .markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title) :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote),
 .math,
 mjx-container,
 .metadata-container,
@@ -55,4 +276,38 @@ mjx-container,
   direction: ltr;
   unicode-bidi: isolate;
   text-align: left;
+}
+
+/* Mobile layout adjustments: tighter RTL list indentation so narrow screens never clip. */
+@media (max-width: 600px) {
+  .markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.ivium-bidi-rtl,
+  .markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.HyperMD-list-line-1.ivium-bidi-rtl {
+    padding-right: 0.5em !important;
+    padding-inline-start: 0.5em !important;
+  }
+
+  .markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.HyperMD-list-line-2.ivium-bidi-rtl {
+    padding-right: 1.6em !important;
+    padding-inline-start: 1.6em !important;
+  }
+
+  .markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.HyperMD-list-line-3.ivium-bidi-rtl {
+    padding-right: 2.7em !important;
+    padding-inline-start: 2.7em !important;
+  }
+
+  .markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.HyperMD-list-line-4.ivium-bidi-rtl {
+    padding-right: 3.8em !important;
+    padding-inline-start: 3.8em !important;
+  }
+
+  .markdown-rendered :is(ul, ol).ivium-bidi-rtl {
+    padding-right: 1.35em;
+    padding-inline-start: 1.35em;
+  }
+
+  .markdown-rendered :is(ul, ol).ivium-bidi-ltr {
+    padding-left: 1.35em;
+    padding-inline-start: 1.35em;
+  }
 }

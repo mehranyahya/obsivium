@@ -21,7 +21,7 @@
 
 - **Templates (`99 System/Templates/`):** `01 Knowledge`, `02 Topic`, `03 Exercise`, `04 Source`, `05 Project`, `06 Area`, `07 Daily`, `08 Term`, `09 Course`, `10 Session`.
 - **Dashboards & Views (`99 System/Dashboards/` & `Views/*.base`):** `Home.base`, `University.base`, `Projects.base`, `Knowledge.base`, `Library.base`, `Entity-Context.base`, and `University-Context.base`.
-- **Smart BiDi Prose + Hard LTR Isolation (`ivium-rtl.css`):** English-first UI (`rightToLeft: false`) with automatic `unicode-bidi: plaintext` on prose lines/blocks and strict LTR isolation on code blocks, inline code, frontmatter, math, callout titles, metadata properties, and Bases tables.
+- **Smart BiDi Prose + Hard LTR Isolation (`ivium-rtl.css`):** English-first UI (`rightToLeft: false`) with automatic `unicode-bidi: plaintext` on prose lines/blocks, list-block cohesion for RTL-dominant mixed lists, per-note `cssclasses: [ivium-rtl]` opt-in (`cssclasses: [ivium-ltr]` opt-out), and strict LTR isolation on code blocks, inline code, frontmatter, math, callout titles, metadata properties, and Bases tables.
 
 ## Getting Started on Windows
 

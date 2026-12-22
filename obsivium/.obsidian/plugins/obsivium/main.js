@@ -17,7 +17,10 @@ const DASHBOARDS = [
 const FRONTMATTER = /^---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/;
 const RLM = '\u200F';
 const LRM = '\u200E';
-const RLM_PREFIX_RE = /^(\s*(?:(?:>\s*)+)?(?:(?:#{1,6}\s+)|(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?))?)/;
+const RLM_PREFIX_RE = /^(\s*(?:(?:>\s*)+)?(?:(?:#{1,6}\s+)|(?:(?:[-*+]|\d+[.)])\s+(?:(?:\[[ xX]\]|\\\[[ xX]\\\])\s+)?))?)/;
+const LIST_ITEM_RE = /^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+/;
+const TABLE_LINE_RE = /^\s*(?:>\s*)*\|/;
+const CALLOUT_HEADER_RE = /^\s*(?:>\s*)+\[![^\]]+\]/;
 const EXERCISE_PREFIX_RE = /^EX\s*-\s*/i;
 const QUICK_CAPTURE_BASENAME_RE = /^\d{4}-\d{2}-\d{2}-\d{6}(?:-\d+)?$/;
 const RESERVED_WIN_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9\u00B9\u00B2\u00B3]|LPT[1-9\u00B9\u00B2\u00B3])(?:\s*(?:\.|$))/i;
@@ -29,9 +32,13 @@ const MATH_LINE_RE = /^\s*(?:>\s*)*\$\$/;
 const isMarkdownFile = file => file instanceof TFile && file.extension === 'md';
 const RTL_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/g;
 const LTR_CHAR_RE = /[A-Za-z]/g;
+const STRONG_CHAR_RE = /([\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF])|([A-Za-z])/;
 const READING_TARGET_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li';
+const READING_LIST_SELECTOR = 'ul, ol';
+const READING_QUOTE_SELECTOR = 'blockquote';
 const READING_SKIP_SELECTOR =
   '.bases-view, .bases-table, .metadata-container, .ivium-capture-buttons, pre, code, .math, mjx-container, .callout-title, table';
+const MAX_LIST_TAIL_SCAN = 500;
 
 const K = {
   knowledge: {
@@ -452,12 +459,27 @@ function toggleRlmOnLine(line) {
   return line.slice(0, offset) + RLM + line.slice(offset);
 }
 
-function stripNonProseTokens(text) {
-  return text
-    .replace(/%%[^%]*%%/g, '')
-    .replace(/`[^`]*`/g, '')
-    .replace(/\$[^$\n]+\$/g, '')
-    .replace(/<\/?[A-Za-z][^>]*>/g, '');
+function stripNonProseTokens(text, { includeUnaliasedWikilinks = false } = {}) {
+  let cleaned = String(text || '')
+    .replace(/%%[^%]*%%/g, ' ')
+    .replace(/(`+)[^\n]*?\1/g, ' ')
+    .replace(/\$[^$\n]+\$/g, ' ')
+    .replace(/<\/?[A-Za-z][^>]*>/g, ' ')
+    .replace(RLM_PREFIX_RE, '')
+    .replace(/\\\[[ xX]\\\]/g, ' ')
+    .replace(/^\s*\[[ xX]\]\s+/, '');
+
+  cleaned = cleaned.replace(/\[\[[^\]|]+\|([^\]]+)\]\]/g, '$1');
+  cleaned = includeUnaliasedWikilinks
+    ? cleaned.replace(/\[\[(?:[^\]|]*\/)?([^\]|/]+)\]\]/g, '$1')
+    : cleaned.replace(/\[\[[^\]|]+\]\]/g, ' ');
+
+  return cleaned
+    .replace(/\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
+    .replace(/(?:https?|obsidian):\/\/\S+/gi, ' ')
+    .replace(/(^|\s)#[A-Za-z0-9_/-]+/g, '$1')
+    .replace(/\*\*|__|~~|==|\*/g, '')
+    .replace(/[^\p{L}\p{M}\s\u200C\u200D]/gu, ' ');
 }
 
 function countMatches(text, regex) {
@@ -465,40 +487,79 @@ function countMatches(text, regex) {
   return matches ? matches.length : 0;
 }
 
-function detectLineDirection(rawText) {
-  if (typeof rawText !== 'string' || !rawText) return null;
-  const stripped = rawText.replace(RLM_PREFIX_RE, '');
-  if (stripped.startsWith(RLM)) return 'rtl';
-  if (stripped.startsWith(LRM)) return 'ltr';
-
-  const primary = stripNonProseTokens(stripped)
-    .replace(/\[\[[^\]|]+\|([^\]]+)\]\]/g, '$1')
-    .replace(/\[\[[^\]|]+\]\]/g, '')
-    .replace(/\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
-    .replace(/https?:\/\/\S+/g, '')
-    .replace(/(^|\s)#[A-Za-z0-9_/-]+/g, '$1');
-
-  let rtlCount = countMatches(primary, RTL_CHAR_RE);
-  let ltrCount = countMatches(primary, LTR_CHAR_RE);
-
-  if (rtlCount === 0 && ltrCount === 0) {
-    const fallback = stripNonProseTokens(stripped)
-      .replace(/\[\[[^\]|]+\|([^\]]+)\]\]/g, '$1')
-      .replace(/\[\[(?:[^\]|]*\/)?([^\]|/]+)\]\]/g, '$1')
-      .replace(/\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
-      .replace(/https?:\/\/\S+/g, '')
-      .replace(/(^|\s)#[A-Za-z0-9_/-]+/g, '$1');
-    rtlCount = countMatches(fallback, RTL_CHAR_RE);
-    ltrCount = countMatches(fallback, LTR_CHAR_RE);
-  }
-
-  if (rtlCount > 0 && rtlCount >= ltrCount) return 'rtl';
-  if (ltrCount > 0) return 'ltr';
-  return null;
+function isRtlDominantStats(rtlItems, ltrItems, mixedOrRtlItems) {
+  const totalDirectionalItems = rtlItems + ltrItems;
+  return (
+    (rtlItems >= ltrItems && rtlItems > 0) ||
+    (mixedOrRtlItems > totalDirectionalItems / 2 && mixedOrRtlItems >= 2)
+  );
 }
 
-function computeLineDirections(lines, targetIndices = null) {
+function parseQuotePrefix(line) {
+  const match = String(line || '').match(/^(\s*(?:>\s*)*)/);
+  const prefix = match ? match[1] : '';
+  const depth = prefix ? (prefix.match(/>/g) || []).length : 0;
+  const rest = String(line || '').slice(prefix.length);
+  const leadingIndent = depth === 0 ? prefix : (prefix.match(/>(\s*)$/)?.[1] ?? '');
+  return { depth, leadingIndent, rest };
+}
+
+function isListBoundaryLine(line) {
+  return (
+    HR_LINE_RE.test(line) ||
+    FENCE_LINE_RE.test(line) ||
+    MATH_LINE_RE.test(line) ||
+    TABLE_LINE_RE.test(line) ||
+    CALLOUT_HEADER_RE.test(line)
+  );
+}
+
+function analyzeLineDirection(rawText) {
+  if (typeof rawText !== 'string' || !rawText) {
+    return { baseDir: null, explicitDir: null, rtlCount: 0, ltrCount: 0, isListItem: false };
+  }
+  const isListItem = LIST_ITEM_RE.test(rawText);
+  const stripped = rawText.replace(RLM_PREFIX_RE, '');
+  let explicitDir = null;
+  if (stripped.startsWith(RLM)) explicitDir = 'rtl';
+  else if (stripped.startsWith(LRM)) explicitDir = 'ltr';
+
+  let cleaned = stripNonProseTokens(stripped, { includeUnaliasedWikilinks: false });
+  let rtlCount = countMatches(cleaned, RTL_CHAR_RE);
+  let ltrCount = countMatches(cleaned, LTR_CHAR_RE);
+
+  if (rtlCount === 0 && ltrCount === 0) {
+    cleaned = stripNonProseTokens(stripped, { includeUnaliasedWikilinks: true });
+    rtlCount = countMatches(cleaned, RTL_CHAR_RE);
+    ltrCount = countMatches(cleaned, LTR_CHAR_RE);
+  }
+
+  let baseDir = null;
+  if (explicitDir) {
+    baseDir = explicitDir;
+  } else if (rtlCount > 0 && ltrCount === 0) {
+    baseDir = 'rtl';
+  } else if (ltrCount > 0 && rtlCount === 0) {
+    baseDir = 'ltr';
+  } else if (rtlCount > 0 && ltrCount > 0) {
+    const firstStrong = cleaned.match(STRONG_CHAR_RE);
+    if (firstStrong && firstStrong[1]) {
+      baseDir = 'rtl';
+    } else {
+      baseDir = rtlCount >= ltrCount ? 'rtl' : 'ltr';
+    }
+  }
+
+  return { baseDir, explicitDir, rtlCount, ltrCount, isListItem };
+}
+
+function detectLineDirection(rawText) {
+  return analyzeLineDirection(rawText).baseDir;
+}
+
+function computeLineDirections(lines, targetIndices = null, options = null) {
   if (!Array.isArray(lines) || lines.length === 0) return [];
+  const forceRtl = Boolean(options?.forceRtl);
   const out = new Array(lines.length).fill(null);
   let start = 0;
 
@@ -514,6 +575,49 @@ function computeLineDirections(lines, targetIndices = null) {
   let fenceChar = '';
   let fenceLen = 0;
   let inMath = false;
+  let activeList = null;
+
+  const flushList = () => {
+    if (!activeList) return;
+    const block = activeList;
+    activeList = null;
+    if (block.items.length === 0) return;
+    if (targetIndices && !block.intersectsTarget) return;
+
+    if (forceRtl) {
+      for (const idx of block.items) {
+        if (targetIndices && !targetIndices.has(idx)) continue;
+        const meta = analyzeLineDirection(lines[idx]);
+        out[idx] = meta.explicitDir === 'ltr' ? 'ltr' : 'rtl';
+      }
+      return;
+    }
+
+    const metas = new Array(block.items.length);
+    let rtlItems = 0;
+    let ltrItems = 0;
+    let mixedOrRtlItems = 0;
+    for (let k = 0; k < block.items.length; k++) {
+      const meta = analyzeLineDirection(lines[block.items[k]]);
+      metas[k] = meta;
+      if (meta.baseDir === 'rtl') rtlItems++;
+      else if (meta.baseDir === 'ltr') ltrItems++;
+      if (meta.rtlCount > 0) mixedOrRtlItems++;
+    }
+    const isRtlDominant = isRtlDominantStats(rtlItems, ltrItems, mixedOrRtlItems);
+    for (let k = 0; k < block.items.length; k++) {
+      const idx = block.items[k];
+      if (targetIndices && !targetIndices.has(idx)) continue;
+      const meta = metas[k];
+      if (meta.explicitDir) {
+        out[idx] = meta.explicitDir;
+      } else if (isRtlDominant && meta.rtlCount > 0) {
+        out[idx] = 'rtl';
+      } else {
+        out[idx] = meta.baseDir;
+      }
+    }
+  };
 
   for (let i = start; i < lines.length; i++) {
     const line = typeof lines[i] === 'string' ? lines[i] : '';
@@ -543,6 +647,7 @@ function computeLineDirections(lines, targetIndices = null) {
     if (fenceOpen) {
       const char = fenceOpen[1][0];
       if (char !== '`' || !line.slice(fenceOpen[0].length).includes('`')) {
+        flushList();
         fenceChar = char;
         fenceLen = fenceOpen[1].length;
         continue;
@@ -551,28 +656,153 @@ function computeLineDirections(lines, targetIndices = null) {
 
     const mathOpen = line.match(MATH_LINE_RE);
     if (mathOpen) {
+      flushList();
       if (!line.slice(mathOpen[0].length).includes('$$')) {
         inMath = true;
       }
       continue;
     }
 
-    if (targetIndices && !targetIndices.has(i)) {
-      continue;
-    }
-
     if (
-      /^\s*(?:>\s*)*\|/.test(line) ||
-      /^\s*(?:>\s*)+\[![^\]]+\]/.test(line) ||
+      TABLE_LINE_RE.test(line) ||
+      CALLOUT_HEADER_RE.test(line) ||
       HR_LINE_RE.test(line)
     ) {
+      flushList();
       continue;
     }
 
-    out[i] = detectLineDirection(line);
+    const { depth, leadingIndent, rest } = parseQuotePrefix(line);
+    if (rest.trim() === '') {
+      if (activeList) {
+        if (depth !== activeList.depth) {
+          flushList();
+        } else {
+          activeList.blanks++;
+          if (activeList.blanks > 1) flushList();
+        }
+      }
+      continue;
+    }
+
+    if (LIST_ITEM_RE.test(line)) {
+      if (activeList && activeList.depth === depth) {
+        activeList.blanks = 0;
+        activeList.minIndent = Math.min(activeList.minIndent, leadingIndent.length);
+      } else {
+        flushList();
+        activeList = {
+          depth,
+          minIndent: leadingIndent.length,
+          items: [],
+          blanks: 0,
+          intersectsTarget: false,
+        };
+      }
+      activeList.items.push(i);
+      if (!targetIndices || targetIndices.has(i)) {
+        activeList.intersectsTarget = true;
+      }
+      continue;
+    }
+
+    const isHeading = leadingIndent.length <= 3 && /^#{1,6}\s+/.test(rest);
+    if (isHeading) {
+      flushList();
+    } else if (activeList) {
+      if (depth === activeList.depth && leadingIndent.length > activeList.minIndent) {
+        activeList.blanks = 0;
+      } else {
+        flushList();
+      }
+    }
+
+    if (!targetIndices || targetIndices.has(i)) {
+      const meta = analyzeLineDirection(line);
+      out[i] = forceRtl ? (meta.explicitDir === 'ltr' ? 'ltr' : 'rtl') : meta.baseDir;
+    }
   }
 
+  flushList();
   return out;
+}
+
+function extendScanEndForActiveList(doc, maxVisibleLine) {
+  const totalLines = typeof doc.lines === 'number' ? doc.lines : maxVisibleLine;
+  const scanCap = Math.min(totalLines, maxVisibleLine + MAX_LIST_TAIL_SCAN);
+  if (maxVisibleLine >= scanCap) return maxVisibleLine;
+
+  const backCap = Math.max(1, maxVisibleLine - MAX_LIST_TAIL_SCAN);
+  const lastText = doc.line(maxVisibleLine).text;
+  if (isListBoundaryLine(lastText)) return maxVisibleLine;
+
+  const lastParsed = parseQuotePrefix(lastText);
+  let activeDepth = lastParsed.depth;
+  let activeMinIndent = 0;
+  let inListTail = false;
+  let blanks = 0;
+
+  if (LIST_ITEM_RE.test(lastText)) {
+    inListTail = true;
+    activeMinIndent = lastParsed.leadingIndent.length;
+  } else {
+    const startBlank = lastParsed.rest.trim() === '';
+    if (startBlank || lastParsed.leadingIndent.length > 0) {
+      let seenBlank = startBlank ? 1 : 0;
+      for (let lineNo = maxVisibleLine - 1; lineNo >= backCap; lineNo--) {
+        const prevText = doc.line(lineNo).text;
+        if (isListBoundaryLine(prevText)) break;
+        const prevParsed = parseQuotePrefix(prevText);
+        if (prevParsed.depth !== activeDepth) break;
+        if (prevParsed.rest.trim() === '') {
+          seenBlank++;
+          if (seenBlank > 1) break;
+          continue;
+        }
+        if (LIST_ITEM_RE.test(prevText)) {
+          inListTail = true;
+          activeMinIndent = prevParsed.leadingIndent.length;
+          blanks = seenBlank;
+          break;
+        }
+        if (prevParsed.leadingIndent.length === 0) break;
+        if (/^#{1,6}\s+/.test(prevParsed.rest) && prevParsed.leadingIndent.length <= 3) break;
+        seenBlank = 0;
+      }
+    }
+  }
+
+  if (!inListTail) return maxVisibleLine;
+
+  let scanEndLine = maxVisibleLine;
+  for (let lineNo = maxVisibleLine + 1; lineNo <= scanCap; lineNo++) {
+    const text = doc.line(lineNo).text;
+    if (isListBoundaryLine(text)) break;
+    const parsed = parseQuotePrefix(text);
+    if (parsed.depth !== activeDepth) break;
+    if (parsed.rest.trim() === '') {
+      blanks++;
+      if (blanks > 1) break;
+      scanEndLine = lineNo;
+      continue;
+    }
+    blanks = 0;
+    if (LIST_ITEM_RE.test(text)) {
+      activeMinIndent = Math.min(activeMinIndent, parsed.leadingIndent.length);
+      scanEndLine = lineNo;
+      continue;
+    }
+    if (
+      parsed.leadingIndent.length > activeMinIndent &&
+      !(parsed.leadingIndent.length <= 3 && /^#{1,6}\s+/.test(parsed.rest))
+    ) {
+      scanEndLine = lineNo;
+      continue;
+    }
+    break;
+  }
+
+  return scanEndLine;
 }
 
 function matchesSkipNode(node) {
@@ -630,7 +860,63 @@ function isAliasedInternalLink(el) {
   return !candidates.has(text);
 }
 
-function collectReadingText(root, includeUnaliasedInternalLinks) {
+function hasAncestorClass(node, className) {
+  if (!node) return false;
+  if (typeof node.closest === 'function') {
+    if (node.closest(`.${className}`)) return true;
+  }
+  for (let cur = node; cur; cur = cur.parentElement || cur.parentNode) {
+    if (cur.classList?.contains?.(className)) return true;
+  }
+  return false;
+}
+
+function setNodeBidiDir(node, dir) {
+  if (!node) return;
+  if (dir === 'rtl') {
+    node.setAttribute?.('dir', 'rtl');
+    node.classList?.add('ivium-bidi-rtl');
+    node.classList?.remove('ivium-bidi-ltr');
+  } else if (dir === 'ltr') {
+    node.setAttribute?.('dir', 'ltr');
+    node.classList?.add('ivium-bidi-ltr');
+    node.classList?.remove('ivium-bidi-rtl');
+  } else {
+    node.removeAttribute?.('dir');
+    node.classList?.remove('ivium-bidi-rtl');
+    node.classList?.remove('ivium-bidi-ltr');
+  }
+}
+
+function getDirectChildrenByTag(parent, tagName) {
+  const out = [];
+  const target = tagName.toLowerCase();
+  const children = parent?.childNodes;
+  if (!children) return out;
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child && child.nodeType === 1 && String(child.tagName || '').toLowerCase() === target) {
+      out.push(child);
+    }
+  }
+  return out;
+}
+
+function querySelfAndDescendants(root, selector) {
+  const out = [];
+  if (!root) return out;
+  if (typeof root.matches === 'function' && root.matches(selector)) {
+    out.push(root);
+  }
+  if (typeof root.querySelectorAll === 'function') {
+    for (const node of root.querySelectorAll(selector)) {
+      out.push(node);
+    }
+  }
+  return out;
+}
+
+function collectReadingText(root, includeUnaliasedInternalLinks, { skipBlockquote = false } = {}) {
   const parts = [];
   const visit = node => {
     if (!node) return;
@@ -641,7 +927,14 @@ function collectReadingText(root, includeUnaliasedInternalLinks) {
     if (node.nodeType !== 1) return;
     if (node !== root) {
       const tag = String(node.tagName || '').toLowerCase();
-      if (tag === 'ul' || tag === 'ol' || tag === 'pre' || tag === 'code' || tag === 'mjx-container') {
+      if (
+        tag === 'ul' ||
+        tag === 'ol' ||
+        tag === 'pre' ||
+        tag === 'code' ||
+        tag === 'mjx-container' ||
+        (skipBlockquote && tag === 'blockquote')
+      ) {
         return;
       }
       if (node.classList?.contains('math')) return;
@@ -666,36 +959,194 @@ function collectReadingText(root, includeUnaliasedInternalLinks) {
   return parts.join('');
 }
 
+function analyzeReadingNode(node, options = undefined) {
+  let meta = analyzeLineDirection(collectReadingText(node, false, options));
+  if (!meta.baseDir && !meta.explicitDir) {
+    meta = analyzeLineDirection(collectReadingText(node, true, options));
+  }
+  return meta;
+}
+
+function collectBlockquoteItemMetas(blockquoteEl) {
+  const metas = [];
+  const children = blockquoteEl?.childNodes;
+  if (children) {
+    let inlineBuf = '';
+    const flushInline = () => {
+      if (inlineBuf.trim()) {
+        const meta = analyzeLineDirection(inlineBuf);
+        if (meta.baseDir || meta.explicitDir) metas.push(meta);
+      }
+      inlineBuf = '';
+    };
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (!child) continue;
+      if (child.nodeType === 3) {
+        inlineBuf += child.nodeValue || '';
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const tag = String(child.tagName || '').toLowerCase();
+      if (tag === 'blockquote' || tag === 'pre' || tag === 'code' || tag === 'mjx-container') {
+        flushInline();
+        continue;
+      }
+      if (child.classList?.contains?.('math') || matchesSkipNode(child)) {
+        flushInline();
+        continue;
+      }
+      if (tag === 'p' || /^h[1-6]$/.test(tag)) {
+        flushInline();
+        const meta = analyzeReadingNode(child, { skipBlockquote: true });
+        if (meta.baseDir || meta.explicitDir) metas.push(meta);
+        continue;
+      }
+      if (tag === 'ul' || tag === 'ol') {
+        flushInline();
+        for (const li of getDirectChildrenByTag(child, 'li')) {
+          const meta = analyzeReadingNode(li, { skipBlockquote: true });
+          if (meta.baseDir || meta.explicitDir) metas.push(meta);
+        }
+        continue;
+      }
+      inlineBuf += collectReadingText(child, false, { skipBlockquote: true });
+    }
+    flushInline();
+  }
+  if (metas.length === 0) {
+    const fallback = analyzeReadingNode(blockquoteEl, { skipBlockquote: true });
+    if (fallback.baseDir || fallback.explicitDir) metas.push(fallback);
+  }
+  return metas;
+}
+
 function applyReadingAutoBidi(el) {
   if (!el) return;
-  const targets = [];
-  if (typeof el.matches === 'function' && el.matches(READING_TARGET_SELECTOR)) {
-    targets.push(el);
-  }
-  if (typeof el.querySelectorAll === 'function') {
-    for (const node of el.querySelectorAll(READING_TARGET_SELECTOR)) {
-      targets.push(node);
+  const listNodes = querySelfAndDescendants(el, READING_LIST_SELECTOR);
+  const quoteNodes = querySelfAndDescendants(el, READING_QUOTE_SELECTOR);
+  const targetNodes = querySelfAndDescendants(el, READING_TARGET_SELECTOR);
+
+  if (hasAncestorClass(el, 'ivium-ltr')) {
+    for (const node of [...listNodes, ...quoteNodes, ...targetNodes]) {
+      if (isInsideReadingSkip(node)) continue;
+      setNodeBidiDir(node, null);
     }
+    return;
   }
-  for (const node of targets) {
-    if (isInsideReadingSkip(node)) continue;
-    let dir = detectLineDirection(collectReadingText(node, false));
-    if (!dir) {
-      dir = detectLineDirection(collectReadingText(node, true));
+
+  const forceRtl = hasAncestorClass(el, 'ivium-rtl');
+  const handledLis = new Set();
+  const rtlPromotedLis = new Set();
+
+  for (const listEl of listNodes) {
+    if (isInsideReadingSkip(listEl)) continue;
+    const directLis = getDirectChildrenByTag(listEl, 'li');
+    if (directLis.length === 0) {
+      setNodeBidiDir(listEl, forceRtl ? 'rtl' : null);
+      continue;
     }
-    if (dir === 'rtl') {
-      node.setAttribute?.('dir', 'rtl');
-      node.classList?.add('ivium-bidi-rtl');
-      node.classList?.remove('ivium-bidi-ltr');
-    } else if (dir === 'ltr') {
-      node.setAttribute?.('dir', 'ltr');
-      node.classList?.add('ivium-bidi-ltr');
-      node.classList?.remove('ivium-bidi-rtl');
+    const metas = new Array(directLis.length);
+    let rtlItems = 0;
+    let ltrItems = 0;
+    let mixedOrRtlItems = 0;
+    let explicitLtrItems = 0;
+    for (let i = 0; i < directLis.length; i++) {
+      const meta = analyzeReadingNode(directLis[i]);
+      metas[i] = meta;
+      if (meta.baseDir === 'rtl') rtlItems++;
+      else if (meta.baseDir === 'ltr') ltrItems++;
+      if (meta.rtlCount > 0) mixedOrRtlItems++;
+      if (meta.explicitDir === 'ltr') explicitLtrItems++;
+    }
+
+    if (forceRtl) {
+      setNodeBidiDir(listEl, explicitLtrItems === directLis.length ? 'ltr' : 'rtl');
+      for (let i = 0; i < directLis.length; i++) {
+        const li = directLis[i];
+        const meta = metas[i];
+        setNodeBidiDir(li, meta.explicitDir === 'ltr' ? 'ltr' : 'rtl');
+        handledLis.add(li);
+      }
+      continue;
+    }
+
+    const isRtlDominant = isRtlDominantStats(rtlItems, ltrItems, mixedOrRtlItems);
+    if (isRtlDominant) {
+      setNodeBidiDir(listEl, 'rtl');
+    } else if (ltrItems > 0) {
+      setNodeBidiDir(listEl, 'ltr');
     } else {
-      node.removeAttribute?.('dir');
-      node.classList?.remove('ivium-bidi-rtl');
-      node.classList?.remove('ivium-bidi-ltr');
+      setNodeBidiDir(listEl, null);
     }
+
+    for (let i = 0; i < directLis.length; i++) {
+      const li = directLis[i];
+      const meta = metas[i];
+      if (meta.explicitDir) {
+        setNodeBidiDir(li, meta.explicitDir);
+      } else if (isRtlDominant && meta.rtlCount > 0) {
+        setNodeBidiDir(li, 'rtl');
+        rtlPromotedLis.add(li);
+      } else {
+        setNodeBidiDir(li, meta.baseDir);
+      }
+      handledLis.add(li);
+    }
+  }
+
+  for (const bq of quoteNodes) {
+    if (isInsideReadingSkip(bq)) continue;
+    const metas = collectBlockquoteItemMetas(bq);
+    let rtlItems = 0;
+    let ltrItems = 0;
+    let mixedOrRtlItems = 0;
+    let explicitLtrItems = 0;
+    for (const meta of metas) {
+      if (meta.baseDir === 'rtl') rtlItems++;
+      else if (meta.baseDir === 'ltr') ltrItems++;
+      if (meta.rtlCount > 0) mixedOrRtlItems++;
+      if (meta.explicitDir === 'ltr') explicitLtrItems++;
+    }
+    if (forceRtl) {
+      setNodeBidiDir(bq, metas.length > 0 && explicitLtrItems === metas.length ? 'ltr' : 'rtl');
+    } else if (isRtlDominantStats(rtlItems, ltrItems, mixedOrRtlItems)) {
+      setNodeBidiDir(bq, 'rtl');
+    } else if (ltrItems > 0) {
+      setNodeBidiDir(bq, 'ltr');
+    } else {
+      setNodeBidiDir(bq, null);
+    }
+  }
+
+  for (const node of targetNodes) {
+    if (isInsideReadingSkip(node)) continue;
+    if (handledLis.has(node)) continue;
+    const meta = analyzeReadingNode(node);
+    if (forceRtl) {
+      if (meta.explicitDir === 'ltr') setNodeBidiDir(node, 'ltr');
+      else if (meta.baseDir || meta.explicitDir || String(node.textContent || '').trim()) {
+        setNodeBidiDir(node, 'rtl');
+      } else {
+        setNodeBidiDir(node, null);
+      }
+      continue;
+    }
+    if (meta.explicitDir) {
+      setNodeBidiDir(node, meta.explicitDir);
+      continue;
+    }
+    const parent = node.parentElement || node.parentNode;
+    if (
+      String(node.tagName || '').toLowerCase() === 'p' &&
+      parent &&
+      rtlPromotedLis.has(parent) &&
+      meta.rtlCount > 0
+    ) {
+      setNodeBidiDir(node, 'rtl');
+      continue;
+    }
+    setNodeBidiDir(node, meta.baseDir);
   }
 }
 
@@ -712,7 +1163,15 @@ function createAutoBidiEditorExtension() {
       attributes: { dir: 'ltr', class: 'ivium-bidi-ltr' },
     });
 
-    const buildDecorations = view => {
+    const getModeFlags = view => {
+      const dom = view?.dom;
+      const forceLtr = hasAncestorClass(dom, 'ivium-ltr');
+      const forceRtl = !forceLtr && hasAncestorClass(dom, 'ivium-rtl');
+      return { forceLtr, forceRtl };
+    };
+
+    const buildDecorations = (view, flags = getModeFlags(view)) => {
+      if (flags.forceLtr) return Decoration.none;
       const visibleRanges = view?.visibleRanges || [];
       const doc = view?.state?.doc;
       if (!doc || !visibleRanges.length) return Decoration.none;
@@ -729,11 +1188,16 @@ function createAutoBidiEditorExtension() {
       }
       if (maxVisibleLine === 0 || visibleLines.size === 0) return Decoration.none;
 
-      const lines = new Array(maxVisibleLine);
-      for (let lineNo = 1; lineNo <= maxVisibleLine; lineNo++) {
+      const scanEndLine = extendScanEndForActiveList(doc, maxVisibleLine);
+      const lines = new Array(scanEndLine);
+      for (let lineNo = 1; lineNo <= scanEndLine; lineNo++) {
         lines[lineNo - 1] = doc.line(lineNo).text;
       }
-      const directions = computeLineDirections(lines, visibleLines);
+      const directions = computeLineDirections(
+        lines,
+        visibleLines,
+        flags.forceRtl ? { forceRtl: true } : null,
+      );
 
       const builder = new RangeSetBuilder();
       const sortedVisibleLines = Array.from(visibleLines).sort((a, b) => a - b);
@@ -749,12 +1213,19 @@ function createAutoBidiEditorExtension() {
     return ViewPlugin.fromClass(
       class {
         constructor(view) {
-          this.decorations = buildDecorations(view);
+          const flags = getModeFlags(view);
+          this.forceLtr = flags.forceLtr;
+          this.forceRtl = flags.forceRtl;
+          this.decorations = buildDecorations(view, flags);
         }
 
         update(update) {
-          if (update.docChanged || update.viewportChanged) {
-            this.decorations = buildDecorations(update.view);
+          const flags = getModeFlags(update.view);
+          const modeChanged = flags.forceLtr !== this.forceLtr || flags.forceRtl !== this.forceRtl;
+          if (update.docChanged || update.viewportChanged || modeChanged) {
+            this.forceLtr = flags.forceLtr;
+            this.forceRtl = flags.forceRtl;
+            this.decorations = buildDecorations(update.view, flags);
           }
         }
       },
@@ -2455,8 +2926,11 @@ module.exports.K = K;
 module.exports.resolveKind = resolveKind;
 module.exports.gregorianToJalali = gregorianToJalali;
 module.exports.toggleRlmOnLine = toggleRlmOnLine;
+module.exports.stripNonProseTokens = stripNonProseTokens;
+module.exports.analyzeLineDirection = analyzeLineDirection;
 module.exports.detectLineDirection = detectLineDirection;
 module.exports.computeLineDirections = computeLineDirections;
+module.exports.applyReadingAutoBidi = applyReadingAutoBidi;
 module.exports.safeTitle = safeTitle;
 module.exports.utf8ByteLength = utf8ByteLength;
 module.exports.toVaultWikilink = toVaultWikilink;
