@@ -39,6 +39,7 @@
 | Daily Note | `Ctrl+Alt+D` runs **Open Today's Daily Note** (`ivium-dates:open-dual-daily`), creating `10 Daily/YYYY-MM-DD.md` with `date_shamsi` in properties and `aliases` |
 | Course & Session | Use `New Course` inside a `term` (`T4` → pre-fills `T4 - `, e.g. `T4 - Algorithms`; `T<N>` is a naming convention, and the plugin copies the actual term basename verbatim) and `New Session` inside a `course` (`T4 - Algorithms - Session 01`, auto-incrementing `session_no`) |
 | Insert RLM | Run **Insert RLM** (`obsivium:insert-rlm`) to toggle `\u200F` after Markdown prefixes (`>`, `#`, `-`, `1.`, `- [ ]`) on the current line or selection |
+| Apply Triage Plan | Desktop-only **Apply Triage Plan** (`obsivium:apply-triage-plan`) executes `../_triage/triage_plan.json` (`version: 1`; allowed actions: `move`, `move_link`, `defer`) after checking `alwaysUpdateLinks`, raw-byte `source_sha256`, Inbox-only source, protected-path/traversal/collision guards, and existing target folders; merges frontmatter without touching body/`# H1`, writes a UTF-8 (no BOM) audit report to `../_triage/triage_report_<YYYYMMDD-HHMMSS>.json`, and archives `triage_plan.json` to `triage_plan_applied_<YYYYMMDD-HHMMSS>.json` only when `applied > 0` |
 | Search & Move | `Ctrl+O` (Quick Switcher), `Ctrl+Shift+F` (Search), `Ctrl+Alt+F` (Omnisearch — requires installing and enabling **Omnisearch** separately; its executable files are not bundled in `obsivium.zip`), `Ctrl+M` (Move file) |
 
 ### Read-Only Inbox Triage

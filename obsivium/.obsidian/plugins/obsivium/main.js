@@ -39,6 +39,12 @@ const READING_QUOTE_SELECTOR = 'blockquote';
 const READING_SKIP_SELECTOR =
   '.bases-view, .bases-table, .metadata-container, .ivium-capture-buttons, pre, code, .math, mjx-container, .callout-title, table';
 const MAX_LIST_TAIL_SCAN = 500;
+const TRIAGE_ALLOWED_ACTIONS = new Set(['move', 'move_link', 'defer']);
+const TRIAGE_PROTECTED_PREFIXES = ['99 system/', '.obsidian/', '.stfolder/', '.git/', '.trash/'];
+const TRIAGE_LIST_FIELDS = new Set(['related', 'tags', 'aliases']);
+const TRIAGE_PRESERVED_DATE_FIELDS = new Set(['date', 'date_shamsi']);
+const TRIAGE_UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const TRIAGE_SHA256_RE = /^[0-9a-fA-F]{64}$/;
 
 const K = {
   knowledge: {
@@ -404,6 +410,64 @@ function appendRelatedUnique(existing, additions, resolveFn = null, fromPath = '
     result.push(trimmed);
   }
   return result;
+}
+
+function mergeListUnique(existing, additions, keyFn = item => item.toLowerCase()) {
+  const result = toStringList(existing);
+  const seen = new Set(result.map(keyFn));
+  for (const item of toStringList(additions)) {
+    const key = keyFn(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(item);
+  }
+  return result;
+}
+
+function validateTriageMdPath(rawPath) {
+  if (typeof rawPath !== 'string') return { ok: false, reason: 'invalid_path' };
+  const replaced = rawPath.replace(/\\/g, '/').trim();
+  if (!replaced) return { ok: false, reason: 'invalid_path' };
+  if (/[\u0000-\u001f\u007f]/.test(replaced)) return { ok: false, reason: 'invalid_path' };
+  if (replaced.startsWith('/') || /^[A-Za-z]:/.test(replaced)) {
+    return { ok: false, reason: 'invalid_path' };
+  }
+  const segments = replaced.split('/');
+  if (segments.some(seg => seg === '..')) return { ok: false, reason: 'path_traversal' };
+  if (segments.some(seg => seg === '.' || seg === '')) return { ok: false, reason: 'invalid_path' };
+  const normalized = segments.join('/');
+  if (!normalized.toLowerCase().endsWith('.md')) return { ok: false, reason: 'not_markdown' };
+  const fileName = segments[segments.length - 1];
+  const stem = fileName.slice(0, -3);
+  if (!stem) return { ok: false, reason: 'invalid_path' };
+  return {
+    ok: true,
+    path: normalized,
+    folder: segments.slice(0, -1).join('/'),
+    stem,
+  };
+}
+
+function isTriageProtectedPath(normalizedPath) {
+  const lower = String(normalizedPath || '').toLowerCase();
+  if (lower === '00 home.md') return true;
+  return TRIAGE_PROTECTED_PREFIXES.some(
+    prefix => lower.startsWith(prefix) || lower === prefix.slice(0, -1),
+  );
+}
+
+function formatTriageTimestamp(now = new Date()) {
+  return `${pad4(now.getFullYear())}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+}
+
+function uniqueSiblingFilePath(fs, path, dir, prefix, ext) {
+  const primary = path.join(dir, `${prefix}${ext}`);
+  if (!fs.existsSync(primary)) return primary;
+  for (let n = 2; Number.isSafeInteger(n); n++) {
+    const candidate = path.join(dir, `${prefix}-${n}${ext}`);
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+  throw new Error('Could not find a unique triage output filename.');
 }
 
 function cloneDefault(val) {
@@ -1356,6 +1420,7 @@ module.exports = class Capture extends Plugin {
     this.dashboardUpdates = new Set();
     this.expandingFiles = new Set();
     this.activePdfExtractions = new Set();
+    this.applyingTriagePlan = false;
 
     const { workspace, vault } = this.app;
     const activePath = () => workspace.getActiveFile()?.path;
@@ -1408,6 +1473,16 @@ module.exports = class Capture extends Plugin {
     );
     workspace.onLayoutReady?.(() => preview());
     this.registerEvent(vault.on('rename', (file, oldPath) => this.renameLastPath(file, oldPath)));
+
+    if (Platform?.isDesktopApp) {
+      this.addCommand({
+        id: 'apply-triage-plan',
+        name: 'Apply Triage Plan',
+        callback: () => {
+          void this.run(() => this.applyTriagePlan());
+        },
+      });
+    }
 
     if (this.hasStandalonePdfExtractor()) {
       this.addCommand({
@@ -2695,6 +2770,349 @@ module.exports = class Capture extends Plugin {
       fs: require('fs'),
       path: require('path'),
     };
+  }
+
+  desktopTriageNode() {
+    if (!Platform?.isDesktopApp) {
+      throw new Error('Applying triage plans is only supported on Obsidian Desktop.');
+    }
+    return {
+      fs: require('fs'),
+      path: require('path'),
+      crypto: require('crypto'),
+    };
+  }
+
+  applyTriageFrontmatter(fm, patch, action, sourcePath) {
+    const resolveFn = (entry, fromPath) => this.resolveLinkFile(entry, fromPath);
+    if (patch && typeof patch === 'object') {
+      for (const [key, value] of Object.entries(patch)) {
+        if (TRIAGE_UNSAFE_KEYS.has(key) || value === undefined) continue;
+        if (TRIAGE_PRESERVED_DATE_FIELDS.has(key)) {
+          if (isEmptyProp(fm[key]) && !isEmptyProp(value)) {
+            fm[key] = cloneDefault(value);
+          }
+          continue;
+        }
+        if (TRIAGE_LIST_FIELDS.has(key)) {
+          if (key === 'related') {
+            fm.related = appendRelatedUnique(fm.related, toStringList(value), resolveFn, sourcePath);
+          } else if (key === 'tags') {
+            fm.tags = mergeListUnique(
+              fm.tags,
+              value,
+              item => item.replace(/^#+/, '').toLowerCase(),
+            );
+          } else {
+            fm.aliases = mergeListUnique(fm.aliases, value);
+          }
+          continue;
+        }
+        fm[key] = cloneDefault(value);
+      }
+    }
+    if (action === 'defer') {
+      fm.triage_status = 'deferred';
+    } else if ((action === 'move' || action === 'move_link') && fm.triage_status === 'deferred') {
+      delete fm.triage_status;
+    }
+  }
+
+  async applyTriagePlan() {
+    if (!Platform?.isDesktopApp) return null;
+    if (this.applyingTriagePlan) {
+      new Notice('A triage plan is already being applied.');
+      return null;
+    }
+    this.applyingTriagePlan = true;
+    try {
+      const alwaysUpdateLinks =
+        this.app?.vault?.getConfig?.('alwaysUpdateLinks') ??
+        this.app?.vault?.config?.alwaysUpdateLinks;
+      if (alwaysUpdateLinks === false) {
+        new Notice(
+          'Enable "Automatically update internal links" (alwaysUpdateLinks) before applying a triage plan.',
+        );
+        return null;
+      }
+
+      const adapter = this.app?.vault?.adapter;
+      const vaultBasePath = typeof adapter?.getBasePath === 'function' ? adapter.getBasePath() : '';
+      if (!vaultBasePath) {
+        new Notice('Vault disk path is unavailable.');
+        return null;
+      }
+
+      const { fs, path, crypto } = this.desktopTriageNode();
+      const resolvedVault = path.resolve(vaultBasePath);
+      const triageDir = path.join(path.dirname(resolvedVault), '_triage');
+      const planPath = path.join(triageDir, 'triage_plan.json');
+
+      if (!fs.existsSync(planPath)) {
+        new Notice('Triage plan not found at ../_triage/triage_plan.json.');
+        return null;
+      }
+
+      let planText;
+      try {
+        planText = fs.readFileSync(planPath, 'utf8');
+      } catch (readErr) {
+        new Notice(`Could not read triage plan: ${readErr?.message || String(readErr)}`);
+        return null;
+      }
+
+      let plan;
+      try {
+        plan = JSON.parse(planText.replace(/^\uFEFF/, ''));
+      } catch {
+        new Notice('Invalid JSON in ../_triage/triage_plan.json.');
+        return null;
+      }
+
+      if (!plan || typeof plan !== 'object' || Array.isArray(plan) || plan.version !== 1) {
+        new Notice('Unsupported triage plan version; expected version 1.');
+        return null;
+      }
+      if (!Array.isArray(plan.operations) || plan.operations.length === 0) {
+        new Notice('Triage plan contains no operations.');
+        return null;
+      }
+      if (typeof adapter?.readBinary !== 'function') {
+        new Notice('Vault binary reader (readBinary) is unavailable.');
+        return null;
+      }
+
+      const { vault, fileManager } = this.app;
+      const results = [];
+      let applied = 0;
+      let skipped = 0;
+      let failed = 0;
+
+      const record = (entry, status, reason) => {
+        if (status === 'applied') applied++;
+        else if (status === 'skipped') skipped++;
+        else failed++;
+        results.push({ ...entry, status, reason });
+      };
+
+      for (const op of plan.operations) {
+        const isObj = Boolean(op && typeof op === 'object' && !Array.isArray(op));
+        const entry = {
+          id: isObj && op.id !== undefined ? op.id : null,
+          action: isObj && typeof op.action === 'string' ? op.action.trim() : '',
+          source: isObj && typeof op.source === 'string' ? op.source : null,
+          target: isObj && typeof op.target === 'string' ? op.target : null,
+        };
+
+        if (!isObj) {
+          record(entry, 'skipped', 'invalid_operation');
+          continue;
+        }
+        if (!TRIAGE_ALLOWED_ACTIONS.has(entry.action)) {
+          record(entry, 'skipped', 'unsupported_action');
+          continue;
+        }
+
+        const sourceCheck = validateTriageMdPath(op.source);
+        if (!sourceCheck.ok) {
+          record(entry, 'skipped', sourceCheck.reason);
+          continue;
+        }
+        entry.source = sourceCheck.path;
+
+        if (isTriageProtectedPath(sourceCheck.path)) {
+          record(entry, 'skipped', 'protected_path');
+          continue;
+        }
+        if (!sourceCheck.path.toLowerCase().startsWith('00 inbox/')) {
+          record(entry, 'skipped', 'source_outside_inbox');
+          continue;
+        }
+
+        const sourceFile = vault.getAbstractFileByPath(sourceCheck.path);
+        if (!isMarkdownFile(sourceFile)) {
+          record(entry, 'skipped', 'source_not_found');
+          continue;
+        }
+
+        const isMove = entry.action === 'move' || entry.action === 'move_link';
+        let sanitizedTargetPath = null;
+
+        if (isMove) {
+          const targetCheck = validateTriageMdPath(op.target);
+          if (!targetCheck.ok) {
+            record(entry, 'skipped', targetCheck.reason);
+            continue;
+          }
+          entry.target = targetCheck.path;
+
+          if (isTriageProtectedPath(targetCheck.path)) {
+            record(entry, 'skipped', 'protected_path');
+            continue;
+          }
+          if (targetCheck.path.toLowerCase().startsWith('00 inbox/')) {
+            record(entry, 'skipped', 'target_inside_inbox');
+            continue;
+          }
+          if (!sanitizeTitleCore(targetCheck.stem)) {
+            record(entry, 'skipped', 'invalid_target_name');
+            continue;
+          }
+
+          const sanitizedStem = safeTitle(targetCheck.stem);
+          sanitizedTargetPath = targetCheck.folder
+            ? `${targetCheck.folder}/${sanitizedStem}.md`
+            : `${sanitizedStem}.md`;
+          entry.target = sanitizedTargetPath;
+
+          if (isTriageProtectedPath(sanitizedTargetPath)) {
+            record(entry, 'skipped', 'protected_path');
+            continue;
+          }
+          if (sanitizedTargetPath.toLowerCase().startsWith('00 inbox/')) {
+            record(entry, 'skipped', 'target_inside_inbox');
+            continue;
+          }
+
+          if (targetCheck.folder) {
+            const parentFolder = vault.getAbstractFileByPath(targetCheck.folder);
+            if (!parentFolder || parentFolder instanceof TFile) {
+              record(entry, 'skipped', 'missing_target_folder');
+              continue;
+            }
+          }
+
+          const allFiles =
+            typeof vault.getFiles === 'function'
+              ? vault.getFiles()
+              : (vault.getAllLoadedFiles?.() || []).filter(file => file instanceof TFile);
+          const targetLower = sanitizedTargetPath.toLowerCase();
+          const hasCaseInsensitiveCollision = allFiles.some(
+            file => normalizePath(file.path).toLowerCase() === targetLower,
+          );
+          if (hasCaseInsensitiveCollision || (await adapter.exists?.(sanitizedTargetPath))) {
+            record(entry, 'skipped', 'target_exists');
+            continue;
+          }
+        }
+
+        const expectedSha = typeof op.source_sha256 === 'string' ? op.source_sha256.trim() : '';
+        if (!TRIAGE_SHA256_RE.test(expectedSha)) {
+          record(entry, 'skipped', 'invalid_sha256');
+          continue;
+        }
+
+        let actualSha;
+        try {
+          const rawBytes = await adapter.readBinary(sourceFile.path);
+          const buf = ArrayBuffer.isView(rawBytes)
+            ? Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength)
+            : Buffer.from(rawBytes);
+          actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+        } catch (readBinErr) {
+          record(entry, 'failed', `read_binary_failed: ${readBinErr?.message || String(readBinErr)}`);
+          continue;
+        }
+
+        if (actualSha.toLowerCase() !== expectedSha.toLowerCase()) {
+          record(entry, 'skipped', 'sha256_mismatch');
+          continue;
+        }
+
+        const hasFrontmatterPatch = op.frontmatter !== undefined && op.frontmatter !== null;
+        if (
+          hasFrontmatterPatch &&
+          (typeof op.frontmatter !== 'object' || Array.isArray(op.frontmatter))
+        ) {
+          record(entry, 'skipped', 'invalid_frontmatter');
+          continue;
+        }
+
+        try {
+          await fileManager.processFrontMatter(sourceFile, fm => {
+            this.applyTriageFrontmatter(fm, hasFrontmatterPatch ? op.frontmatter : null, entry.action, sourceCheck.path);
+          });
+        } catch (fmErr) {
+          record(entry, 'failed', fmErr?.message || String(fmErr));
+          continue;
+        }
+
+        if (isMove) {
+          try {
+            await fileManager.renameFile(sourceFile, sanitizedTargetPath);
+          } catch (renameErr) {
+            record(entry, 'failed_after_frontmatter', renameErr?.message || String(renameErr));
+            continue;
+          }
+
+          const targetAfter = vault.getAbstractFileByPath(sanitizedTargetPath);
+          const oldAfter = vault.getAbstractFileByPath(sourceCheck.path);
+          if (!(targetAfter instanceof TFile)) {
+            record(entry, 'failed_after_frontmatter', 'verify_target_missing');
+            continue;
+          }
+          if (oldAfter) {
+            record(entry, 'failed_after_frontmatter', 'verify_source_still_exists');
+            continue;
+          }
+          record(entry, 'applied', 'ok');
+        } else {
+          const deferredAfter = vault.getAbstractFileByPath(sourceCheck.path);
+          if (!(deferredAfter instanceof TFile)) {
+            record(entry, 'failed_after_frontmatter', 'verify_source_missing');
+            continue;
+          }
+          record(entry, 'applied', 'deferred');
+        }
+      }
+
+      const now = new Date();
+      const stamp = formatTriageTimestamp(now);
+      let planArchived = false;
+      if (applied > 0) {
+        const archivePath = uniqueSiblingFilePath(
+          fs,
+          path,
+          triageDir,
+          `triage_plan_applied_${stamp}`,
+          '.json',
+        );
+        try {
+          fs.renameSync(planPath, archivePath);
+          planArchived = true;
+        } catch (archiveErr) {
+          new Notice(
+            `Applied triage operations, but archiving triage_plan.json failed: ${archiveErr?.message || String(archiveErr)}`,
+          );
+        }
+      }
+
+      const report = {
+        version: 1,
+        timestamp: now.toISOString(),
+        plan_version: plan.version,
+        plan_archived: planArchived,
+        summary: {
+          total: plan.operations.length,
+          applied,
+          skipped,
+          failed,
+        },
+        operations: results,
+      };
+
+      const reportPath = uniqueSiblingFilePath(fs, path, triageDir, `triage_report_${stamp}`, '.json');
+      try {
+        fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', { encoding: 'utf8' });
+      } catch (writeErr) {
+        new Notice(`Failed to write triage report: ${writeErr?.message || String(writeErr)}`);
+      }
+
+      new Notice(`Applied: ${applied} | Skipped: ${skipped} | Failed: ${failed}`);
+      return report;
+    } finally {
+      this.applyingTriagePlan = false;
+    }
   }
 
   async pickAndExtractPdf() {

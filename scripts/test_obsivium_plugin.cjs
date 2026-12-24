@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const MAIN_JS_PATH = path.join(REPO_ROOT, 'obsivium', '.obsidian', 'plugins', 'obsivium', 'main.js');
@@ -109,6 +110,8 @@ function createObsidianMock({
   pickedValue = null,
   promptedTitle = null,
   vaultBasePath = path.join(REPO_ROOT, 'obsivium'),
+  alwaysUpdateLinks = true,
+  exposeGetConfig = true,
 } = {}) {
   class Plugin {
     constructor(app, manifest) {
@@ -290,12 +293,21 @@ function createObsidianMock({
 
   const vault = {
     configDir: '.obsidian',
+    config: { alwaysUpdateLinks },
+    getConfig: exposeGetConfig
+      ? key => (key === 'alwaysUpdateLinks' ? alwaysUpdateLinks : undefined)
+      : undefined,
     adapter: {
       getBasePath: () => vaultBasePath,
       exists: async p => state.files.has(p) || state.folders.has(p),
       read: async p => {
         if (!state.contents.has(p)) throw new Error(`Missing file: ${p}`);
         return state.contents.get(p);
+      },
+      readBinary: async p => {
+        if (!state.contents.has(p)) throw new Error(`Missing file: ${p}`);
+        const buf = Buffer.from(state.contents.get(p), 'utf8');
+        return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
       },
     },
     getFiles: () => Array.from(state.files.values()),
@@ -418,6 +430,9 @@ function loadModuleWithMocks(modulePath, { obsidian, fsMock, childProcessMock })
     if (request === 'path') {
       loadedBuiltins.push(request);
     }
+    if (request === 'crypto') {
+      loadedBuiltins.push(request);
+    }
     return originalLoad.call(this, request, parent, isMain);
   };
 
@@ -517,6 +532,7 @@ test('mobile safety: Platform.isDesktopApp = false for both obsivium and ivium-d
   assert.deepEqual(captureBuiltins, []);
   assert.deepEqual(datesBuiltins, []);
   assert.equal(capture._commands.some(c => c.id === 'extract-pdf-md'), false);
+  assert.equal(capture._commands.some(c => c.id === 'apply-triage-plan'), false);
   assert.equal(env.workspaceHandlers.has('file-menu'), false);
 
   const pdfFile = new env.TFile('90 Attachments/PDFs/lecture.pdf');
@@ -529,6 +545,7 @@ test('mobile safety: Platform.isDesktopApp = false for both obsivium and ivium-d
   try {
     assert.equal(await capture.pickAndExtractPdf(), null);
     assert.equal(await capture.extractPdf(pdfFile), null);
+    assert.equal(await capture.applyTriagePlan(), null);
   } finally {
     Module._load = originalLoad;
   }
@@ -557,6 +574,7 @@ test('all command IDs preserved & added; ivium-create tokens render canonical En
     'resume-work': 'Resume Last Note',
     'show-properties': 'Show Properties',
     'extract-pdf-md': 'Extract PDF Text',
+    'apply-triage-plan': 'Apply Triage Plan',
     'insert-rlm': 'Insert RLM',
   };
   for (const [id, name] of Object.entries(expectedCommands)) {
@@ -3661,4 +3679,456 @@ test('Live Auto-BiDi: bilingual glossary cohesion, stripNonProseTokens, analyzeL
   assert.ok(css.includes('.ivium-rtl'));
   assert.ok(css.includes('.ivium-ltr'));
   assert.ok(css.includes('@media (max-width: 600px)'));
+});
+
+function sha256Hex(text) {
+  return crypto.createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
+}
+
+function makeTriageTempEnv() {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'obsivium-triage-'));
+  const vaultDir = path.join(tmpRoot, 'obsivium');
+  const triageDir = path.join(tmpRoot, '_triage');
+  fs.mkdirSync(vaultDir, { recursive: true });
+  fs.mkdirSync(triageDir, { recursive: true });
+  return {
+    tmpRoot,
+    vaultDir,
+    triageDir,
+    planPath: path.join(triageDir, 'triage_plan.json'),
+    cleanup: () => fs.rmSync(tmpRoot, { recursive: true, force: true }),
+  };
+}
+
+test('Apply Triage Plan: BOM JSON, CRLF raw-byte SHA-256, ZWNJ sanitization, move/move_link/defer, frontmatter merge, untouched body/H1, and report/archive', async () => {
+  const tmp = makeTriageTempEnv();
+  try {
+    const moveBody = '# C# و الگوریتم‌های مرتب‌سازی\r\n\r\nمتن بدنه با نیم‌فاصله و CRLF.\r\nسطر دوم.\r\n';
+    const moveContent =
+      '---\r\n' +
+      'type: knowledge\r\n' +
+      'date: 2026-12-01\r\n' +
+      'date_shamsi: "1405-09-10"\r\n' +
+      'triage_status: deferred\r\n' +
+      'related: "[[Topic A]]"\r\n' +
+      'tags: "#exam"\r\n' +
+      'aliases: "Old Alias"\r\n' +
+      '---\r\n' +
+      moveBody;
+
+    const moveLinkBody = '# Linked Note\r\n\r\nBody stays exact.\r\n';
+    const moveLinkContent =
+      '---\r\n' +
+      'type: source\r\n' +
+      'date: ""\r\n' +
+      'date_shamsi:\r\n' +
+      'related:\r\n' +
+      '  - "[[40 Knowledge/Topic A]]"\r\n' +
+      'tags:\r\n' +
+      '  - idea\r\n' +
+      'aliases:\r\n' +
+      '  - "Keep Me"\r\n' +
+      '---\r\n' +
+      moveLinkBody;
+
+    const deferBody = '# Needs Clarification\r\n\r\nKeep in inbox.\r\n';
+    const deferContent =
+      '---\r\n' +
+      'type: knowledge\r\n' +
+      'date: 2026-12-05\r\n' +
+      'date_shamsi: "1405-09-14"\r\n' +
+      'aliases: []\r\n' +
+      'related: []\r\n' +
+      '---\r\n' +
+      deferBody;
+
+    const crlfMismatchContent = '---\r\ntype: knowledge\r\n---\r\n# CRLF Note\r\n\r\nLine.\r\n';
+    const lfOnlyHash = sha256Hex(crlfMismatchContent.replace(/\r\n/g, '\n'));
+
+    const reservedContent = '---\r\ntype: knowledge\r\n---\r\n# CON\r\n\r\nReserved name.\r\n';
+
+    const initialFiles = {
+      '40 Knowledge/Topic A.md': '---\ntype: topic\n---\n# Topic A\n',
+      '00 Inbox/move-note.md': moveContent,
+      '00 Inbox/link-note.md': moveLinkContent,
+      '00 Inbox/defer-note.md': deferContent,
+      '00 Inbox/mismatch-note.md': crlfMismatchContent,
+      '00 Inbox/reserved-note.md': reservedContent,
+    };
+
+    const notices = [];
+    const env = createObsidianMock({
+      isDesktopApp: true,
+      vaultBasePath: tmp.vaultDir,
+      notices,
+      initialFiles,
+    });
+    const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+    const plugin = new CapturePlugin(env.app, {});
+    plugin.onload();
+
+    const plan = {
+      version: 1,
+      operations: [
+        {
+          id: 'op-move',
+          action: 'move',
+          source: '00 Inbox\\move-note.md',
+          target: '40 Knowledge\\C#: الگوریتم‌های مرتب‌سازی.md',
+          source_sha256: sha256Hex(moveContent).toUpperCase(),
+          frontmatter: {
+            date: '2099-01-01',
+            date_shamsi: '1477-10-11',
+            related: ['[[40 Knowledge/Topic A]]', '[[Topic B]]'],
+            tags: ['exam', '#important'],
+            aliases: ['old alias', 'جست‌وجو'],
+            triage_status: 'deferred',
+          },
+        },
+        {
+          id: 'op-move-link',
+          action: 'move_link',
+          source: '00 Inbox/link-note.md',
+          target: '50 Library/Linked Note.md',
+          source_sha256: sha256Hex(moveLinkContent),
+          frontmatter: {
+            date: '2026-12-23',
+            date_shamsi: '1405-10-02',
+            related: '[[Topic C]]',
+            tags: 'IDEA',
+            aliases: ['Keep Me', 'New Alias'],
+          },
+        },
+        {
+          id: 'op-defer',
+          action: 'defer',
+          source: '00 Inbox/defer-note.md',
+          source_sha256: sha256Hex(deferContent),
+          frontmatter: {
+            tags: ['question'],
+          },
+        },
+        {
+          id: 'op-crlf-mismatch',
+          action: 'move',
+          source: '00 Inbox/mismatch-note.md',
+          target: '40 Knowledge/Should Not Move.md',
+          source_sha256: lfOnlyHash,
+        },
+        {
+          id: 'op-reserved',
+          action: 'move',
+          source: '00 Inbox/reserved-note.md',
+          target: '40 Knowledge/CON.md',
+          source_sha256: sha256Hex(reservedContent),
+        },
+      ],
+    };
+
+    // Write plan with UTF-8 BOM prefix
+    fs.writeFileSync(tmp.planPath, '\uFEFF' + JSON.stringify(plan, null, 2), 'utf8');
+
+    const report = await plugin.applyTriagePlan();
+    assert.ok(report);
+    assert.equal(report.plan_archived, true);
+    assert.deepEqual(report.summary, { total: 5, applied: 4, skipped: 1, failed: 0 });
+    assert.equal(notices.at(-1).message, 'Applied: 4 | Skipped: 1 | Failed: 0');
+
+    // 1) move: sanitized filename preserves ZWNJ and converts C# -> C Sharp; body & # H1 untouched
+    const movedPath = '40 Knowledge/C Sharp الگوریتم‌های مرتب‌سازی.md';
+    assert.equal(env.app.vault.getAbstractFileByPath('00 Inbox/move-note.md'), null);
+    assert.ok(env.app.vault.getAbstractFileByPath(movedPath));
+    const movedRaw = env.state.contents.get(movedPath);
+    const movedInfo = mockGetFrontMatterInfo(movedRaw);
+    const movedFm = mockParseYaml(movedInfo.frontmatter);
+    assert.equal(movedRaw.slice(movedInfo.contentStart), moveBody);
+    assert.equal(movedFm.date, '2026-12-01');
+    assert.equal(movedFm.date_shamsi, '1405-09-10');
+    assert.equal(Object.hasOwn(movedFm, 'triage_status'), false);
+    assert.deepEqual(movedFm.related, ['[[Topic A]]', '[[Topic B]]']);
+    assert.deepEqual(movedFm.tags, ['#exam', '#important']);
+    assert.deepEqual(movedFm.aliases, ['Old Alias', 'جست‌وجو']);
+
+    // 2) move_link: empty date/date_shamsi populated; lists coerced/merged/deduped; body untouched
+    const linkedPath = '50 Library/Linked Note.md';
+    assert.equal(env.app.vault.getAbstractFileByPath('00 Inbox/link-note.md'), null);
+    assert.ok(env.app.vault.getAbstractFileByPath(linkedPath));
+    const linkedRaw = env.state.contents.get(linkedPath);
+    const linkedInfo = mockGetFrontMatterInfo(linkedRaw);
+    const linkedFm = mockParseYaml(linkedInfo.frontmatter);
+    assert.equal(linkedRaw.slice(linkedInfo.contentStart), moveLinkBody);
+    assert.equal(linkedFm.date, '2026-12-23');
+    assert.equal(linkedFm.date_shamsi, '1405-10-02');
+    assert.deepEqual(linkedFm.related, ['[[40 Knowledge/Topic A]]', '[[Topic C]]']);
+    assert.deepEqual(linkedFm.tags, ['idea']);
+    assert.deepEqual(linkedFm.aliases, ['Keep Me', 'New Alias']);
+
+    // 3) defer: stays in 00 Inbox/, sets triage_status: deferred, body untouched
+    assert.ok(env.app.vault.getAbstractFileByPath('00 Inbox/defer-note.md'));
+    const deferRaw = env.state.contents.get('00 Inbox/defer-note.md');
+    const deferInfo = mockGetFrontMatterInfo(deferRaw);
+    const deferFm = mockParseYaml(deferInfo.frontmatter);
+    assert.equal(deferRaw.slice(deferInfo.contentStart), deferBody);
+    assert.equal(deferFm.triage_status, 'deferred');
+    assert.deepEqual(deferFm.tags, ['question']);
+
+    // 4) CRLF raw-byte mismatch skipped cleanly (LF-only hash rejected)
+    assert.ok(env.app.vault.getAbstractFileByPath('00 Inbox/mismatch-note.md'));
+    assert.equal(env.app.vault.getAbstractFileByPath('40 Knowledge/Should Not Move.md'), null);
+    const byId = new Map(report.operations.map(o => [o.id, o]));
+    assert.equal(byId.get('op-crlf-mismatch').status, 'skipped');
+    assert.equal(byId.get('op-crlf-mismatch').reason, 'sha256_mismatch');
+
+    // 5) Windows reserved name CON sanitized to _CON
+    assert.ok(env.app.vault.getAbstractFileByPath('40 Knowledge/_CON.md'));
+    assert.equal(byId.get('op-reserved').target, '40 Knowledge/_CON.md');
+    assert.equal(byId.get('op-reserved').status, 'applied');
+
+    // Plan archived & report written as UTF-8 with NO BOM
+    assert.equal(fs.existsSync(tmp.planPath), false);
+    const triageEntries = fs.readdirSync(tmp.triageDir);
+    const archivedFiles = triageEntries.filter(n => /^triage_plan_applied_\d{8}-\d{6}\.json$/.test(n));
+    const reportFiles = triageEntries.filter(n => /^triage_report_\d{8}-\d{6}\.json$/.test(n));
+    assert.equal(archivedFiles.length, 1);
+    assert.equal(reportFiles.length, 1);
+    const reportBytes = fs.readFileSync(path.join(tmp.triageDir, reportFiles[0]));
+    assert.equal(
+      reportBytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])),
+      false,
+      'Audit report must not include UTF-8 BOM',
+    );
+    const diskReport = JSON.parse(reportBytes.toString('utf8'));
+    assert.equal(diskReport.plan_archived, true);
+    assert.equal(diskReport.operations.length, 5);
+    for (const opResult of diskReport.operations) {
+      for (const key of ['id', 'action', 'source', 'target', 'status', 'reason']) {
+        assert.equal(Object.hasOwn(opResult, key), true, `Missing report key ${key}`);
+      }
+    }
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('Apply Triage Plan: hard rejections keep plan unarchived (applied === 0) and never create folders, delete, or overwrite', async () => {
+  const tmp = makeTriageTempEnv();
+  try {
+    const sample = '---\ntype: knowledge\n---\n# Sample\n\nBody.\n';
+    const sampleHash = sha256Hex(sample);
+    const existingTarget = '---\ntype: knowledge\n---\n# Existing\n\nOriginal.\n';
+
+    const initialFiles = {
+      '00 Inbox/valid.md': sample,
+      '40 Knowledge/Outside.md': sample,
+      '40 Knowledge/Existing.md': existingTarget,
+      '00 Home.md': '# Home\n',
+      '99 System/Ref.md': '# Ref\n',
+      '.obsidian/app.md': '# Obs\n',
+      '.stfolder/marker.md': '# ST\n',
+      '.git/HEAD.md': '# Git\n',
+      '.trash/old.md': '# Trash\n',
+    };
+
+    const notices = [];
+    const env = createObsidianMock({
+      isDesktopApp: true,
+      vaultBasePath: tmp.vaultDir,
+      notices,
+      initialFiles,
+    });
+    const createdFolders = [];
+    env.app.vault.createFolder = async p => {
+      createdFolders.push(p);
+      env.state.folders.add(p);
+    };
+
+    const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+    const plugin = new CapturePlugin(env.app, {});
+    plugin.onload();
+
+    const plan = {
+      version: 1,
+      operations: [
+        { id: 'r-delete', action: 'delete', source: '00 Inbox/valid.md', source_sha256: sampleHash },
+        { id: 'r-merge', action: 'merge', source: '00 Inbox/valid.md', target: '40 Knowledge/Existing.md', source_sha256: sampleHash },
+        { id: 'r-unknown', action: 'copy', source: '00 Inbox/valid.md', target: '40 Knowledge/Copy.md', source_sha256: sampleHash },
+        { id: 'r-src-outside', action: 'move', source: '40 Knowledge/Outside.md', target: '50 Library/Outside.md', source_sha256: sampleHash },
+        { id: 'r-tgt-inbox', action: 'move', source: '00 Inbox/valid.md', target: '00 inbox/Still In Inbox.md', source_sha256: sampleHash },
+        { id: 'r-src-trav', action: 'move', source: '00 Inbox/../40 Knowledge/Outside.md', target: '50 Library/X.md', source_sha256: sampleHash },
+        { id: 'r-tgt-trav', action: 'move', source: '00 Inbox/valid.md', target: '40 Knowledge/../00 Inbox/Esc.md', source_sha256: sampleHash },
+        { id: 'r-abs-posix', action: 'move', source: '00 Inbox/valid.md', target: '/etc/evil.md', source_sha256: sampleHash },
+        { id: 'r-drive', action: 'move', source: '00 Inbox/valid.md', target: 'C:/temp/evil.md', source_sha256: sampleHash },
+        { id: 'r-non-md', action: 'move', source: '00 Inbox/valid.md', target: '40 Knowledge/note.txt', source_sha256: sampleHash },
+        { id: 'r-prot-home-src', action: 'defer', source: '00 Home.md', source_sha256: sha256Hex('# Home\n') },
+        { id: 'r-prot-sys-src', action: 'defer', source: '99 System/Ref.md', source_sha256: sha256Hex('# Ref\n') },
+        { id: 'r-prot-obs-src', action: 'defer', source: '.obsidian/app.md', source_sha256: sha256Hex('# Obs\n') },
+        { id: 'r-prot-st-src', action: 'defer', source: '.stfolder/marker.md', source_sha256: sha256Hex('# ST\n') },
+        { id: 'r-prot-git-src', action: 'defer', source: '.git/HEAD.md', source_sha256: sha256Hex('# Git\n') },
+        { id: 'r-prot-trash-src', action: 'defer', source: '.trash/old.md', source_sha256: sha256Hex('# Trash\n') },
+        { id: 'r-prot-home-tgt', action: 'move', source: '00 Inbox/valid.md', target: '00 Home.md', source_sha256: sampleHash },
+        { id: 'r-prot-sys-tgt', action: 'move', source: '00 Inbox/valid.md', target: '99 System/New.md', source_sha256: sampleHash },
+        { id: 'r-prot-obs-tgt', action: 'move', source: '00 Inbox/valid.md', target: '.obsidian/New.md', source_sha256: sampleHash },
+        { id: 'r-prot-st-tgt', action: 'move', source: '00 Inbox/valid.md', target: '.stfolder/New.md', source_sha256: sampleHash },
+        { id: 'r-prot-git-tgt', action: 'move', source: '00 Inbox/valid.md', target: '.git/New.md', source_sha256: sampleHash },
+        { id: 'r-prot-trash-tgt', action: 'move', source: '00 Inbox/valid.md', target: '.trash/New.md', source_sha256: sampleHash },
+        { id: 'r-missing-dir', action: 'move', source: '00 Inbox/valid.md', target: '40 Knowledge/Subdir/Note.md', source_sha256: sampleHash },
+        { id: 'r-collision', action: 'move', source: '00 Inbox/valid.md', target: '40 Knowledge/existing.md', source_sha256: sampleHash },
+        { id: 'r-bad-sha', action: 'defer', source: '00 Inbox/valid.md', source_sha256: 'not-a-sha' },
+      ],
+    };
+    fs.writeFileSync(tmp.planPath, JSON.stringify(plan, null, 2), 'utf8');
+
+    const report = await plugin.applyTriagePlan();
+    assert.ok(report);
+    assert.equal(report.plan_archived, false);
+    assert.deepEqual(report.summary, {
+      total: plan.operations.length,
+      applied: 0,
+      skipped: plan.operations.length,
+      failed: 0,
+    });
+    assert.equal(notices.at(-1).message, `Applied: 0 | Skipped: ${plan.operations.length} | Failed: 0`);
+
+    // Plan stays in place when applied === 0; no archive file created
+    assert.equal(fs.existsSync(tmp.planPath), true);
+    const triageEntries = fs.readdirSync(tmp.triageDir);
+    assert.equal(triageEntries.some(n => n.startsWith('triage_plan_applied_')), false);
+    assert.equal(triageEntries.filter(n => n.startsWith('triage_report_')).length, 1);
+
+    // Zero folders created, zero files moved/deleted/overwritten
+    assert.deepEqual(createdFolders, []);
+    assert.equal(env.state.renameCalls.length, 0);
+    assert.equal(env.state.processFrontMatterCalls.length, 0);
+    assert.equal(env.state.contents.get('00 Inbox/valid.md'), sample);
+    assert.equal(env.state.contents.get('40 Knowledge/Existing.md'), existingTarget);
+
+    const byId = new Map(report.operations.map(o => [o.id, o]));
+    assert.equal(byId.get('r-delete').reason, 'unsupported_action');
+    assert.equal(byId.get('r-merge').reason, 'unsupported_action');
+    assert.equal(byId.get('r-unknown').reason, 'unsupported_action');
+    assert.equal(byId.get('r-src-outside').reason, 'source_outside_inbox');
+    assert.equal(byId.get('r-tgt-inbox').reason, 'target_inside_inbox');
+    assert.equal(byId.get('r-src-trav').reason, 'path_traversal');
+    assert.equal(byId.get('r-tgt-trav').reason, 'path_traversal');
+    assert.equal(byId.get('r-abs-posix').reason, 'invalid_path');
+    assert.equal(byId.get('r-drive').reason, 'invalid_path');
+    assert.equal(byId.get('r-non-md').reason, 'not_markdown');
+    for (const id of [
+      'r-prot-home-src', 'r-prot-sys-src', 'r-prot-obs-src', 'r-prot-st-src', 'r-prot-git-src', 'r-prot-trash-src',
+      'r-prot-home-tgt', 'r-prot-sys-tgt', 'r-prot-obs-tgt', 'r-prot-st-tgt', 'r-prot-git-tgt', 'r-prot-trash-tgt',
+    ]) {
+      assert.equal(byId.get(id).reason, 'protected_path', `Expected protected_path for ${id}`);
+    }
+    assert.equal(byId.get('r-missing-dir').reason, 'missing_target_folder');
+    assert.equal(byId.get('r-collision').reason, 'target_exists');
+    assert.equal(byId.get('r-bad-sha').reason, 'invalid_sha256');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('Apply Triage Plan: global aborts, mutex lock, and failed_after_frontmatter', async () => {
+  const tmp = makeTriageTempEnv();
+  try {
+    const noteContent = '---\ntype: knowledge\n---\n# Move Fail\n\nBody.\n';
+    const noteHash = sha256Hex(noteContent);
+    const validPlan = {
+      version: 1,
+      operations: [
+        {
+          id: 'op-1',
+          action: 'move',
+          source: '00 Inbox/fail.md',
+          target: '40 Knowledge/Fail.md',
+          source_sha256: noteHash,
+          frontmatter: { aliases: ['Patched'] },
+        },
+      ],
+    };
+    fs.writeFileSync(tmp.planPath, JSON.stringify(validPlan), 'utf8');
+
+    // 1) alwaysUpdateLinks === false via vault.getConfig aborts without archiving or writing report
+    const notices1 = [];
+    const envGetConfigFalse = createObsidianMock({
+      isDesktopApp: true,
+      vaultBasePath: tmp.vaultDir,
+      notices: notices1,
+      alwaysUpdateLinks: false,
+      exposeGetConfig: true,
+      initialFiles: { '00 Inbox/fail.md': noteContent },
+    });
+    const { Exported: Plugin1 } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: envGetConfigFalse.obsidian });
+    const plugin1 = new Plugin1(envGetConfigFalse.app, {});
+    plugin1.onload();
+    assert.equal(await plugin1.applyTriagePlan(), null);
+    assert.match(notices1.at(-1).message, /alwaysUpdateLinks/);
+    assert.equal(fs.existsSync(tmp.planPath), true);
+    assert.equal(fs.readdirSync(tmp.triageDir).some(n => n.startsWith('triage_report_')), false);
+
+    // 2) alwaysUpdateLinks === false via vault.config fallback also aborts cleanly
+    const notices2 = [];
+    const envConfigFalse = createObsidianMock({
+      isDesktopApp: true,
+      vaultBasePath: tmp.vaultDir,
+      notices: notices2,
+      alwaysUpdateLinks: false,
+      exposeGetConfig: false,
+      initialFiles: { '00 Inbox/fail.md': noteContent },
+    });
+    const { Exported: Plugin2 } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: envConfigFalse.obsidian });
+    const plugin2 = new Plugin2(envConfigFalse.app, {});
+    plugin2.onload();
+    assert.equal(await plugin2.applyTriagePlan(), null);
+    assert.match(notices2.at(-1).message, /alwaysUpdateLinks/);
+    assert.equal(fs.existsSync(tmp.planPath), true);
+
+    // 3) Invalid JSON, bad version, and empty operations abort without archiving
+    const notices3 = [];
+    const env3 = createObsidianMock({
+      isDesktopApp: true,
+      vaultBasePath: tmp.vaultDir,
+      notices: notices3,
+      initialFiles: { '00 Inbox/fail.md': noteContent },
+    });
+    const { Exported: Plugin3 } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env3.obsidian });
+    const plugin3 = new Plugin3(env3.app, {});
+    plugin3.onload();
+
+    fs.writeFileSync(tmp.planPath, '{bad json', 'utf8');
+    assert.equal(await plugin3.applyTriagePlan(), null);
+    assert.match(notices3.at(-1).message, /Invalid JSON/);
+
+    fs.writeFileSync(tmp.planPath, JSON.stringify({ version: 2, operations: validPlan.operations }), 'utf8');
+    assert.equal(await plugin3.applyTriagePlan(), null);
+    assert.match(notices3.at(-1).message, /version/);
+
+    fs.writeFileSync(tmp.planPath, JSON.stringify({ version: 1, operations: [] }), 'utf8');
+    assert.equal(await plugin3.applyTriagePlan(), null);
+    assert.match(notices3.at(-1).message, /no operations/);
+    assert.equal(fs.readdirSync(tmp.triageDir).some(n => n.startsWith('triage_report_')), false);
+
+    // 4) Mutex lock blocks overlapping runs
+    fs.writeFileSync(tmp.planPath, JSON.stringify(validPlan), 'utf8');
+    plugin3.applyingTriagePlan = true;
+    assert.equal(await plugin3.applyTriagePlan(), null);
+    assert.match(notices3.at(-1).message, /already being applied/);
+    plugin3.applyingTriagePlan = false;
+
+    // 5) renameFile throwing AFTER processFrontMatter records failed_after_frontmatter and leaves plan unarchived
+    env3.app.fileManager.renameFile = async () => {
+      throw new Error('disk locked');
+    };
+    const report = await plugin3.applyTriagePlan();
+    assert.ok(report);
+    assert.equal(report.plan_archived, false);
+    assert.deepEqual(report.summary, { total: 1, applied: 0, skipped: 0, failed: 1 });
+    assert.equal(report.operations[0].status, 'failed_after_frontmatter');
+    assert.equal(report.operations[0].reason, 'disk locked');
+    assert.equal(env3.state.processFrontMatterCalls.length, 1);
+    assert.equal(fs.existsSync(tmp.planPath), true);
+    assert.equal(plugin3.applyingTriagePlan, false);
+    assert.equal(notices3.at(-1).message, 'Applied: 0 | Skipped: 0 | Failed: 1');
+  } finally {
+    tmp.cleanup();
+  }
 });
