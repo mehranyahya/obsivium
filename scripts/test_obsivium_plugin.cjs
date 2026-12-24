@@ -4132,3 +4132,89 @@ test('Apply Triage Plan: global aborts, mutex lock, and failed_after_frontmatter
     tmp.cleanup();
   }
 });
+
+test('Apply Triage Plan: rejects combining Arabic/Persian diacritics (U+064B-U+0654) in target basename while allowing ZWNJ (U+200C)', async () => {
+  const tmp = makeTriageTempEnv();
+  try {
+    const body = '# Sample\n\nBody.\n';
+    const noteContent = `---\ntype: knowledge\n---\n${body}`;
+    const noteHash = sha256Hex(noteContent);
+
+    const initialFiles = {
+      '00 Inbox/hamza.md': noteContent,
+      '00 Inbox/fatha.md': noteContent,
+      '00 Inbox/hamza-link.md': noteContent,
+      '00 Inbox/zwnj-ok.md': noteContent,
+    };
+
+    const notices = [];
+    const env = createObsidianMock({
+      isDesktopApp: true,
+      vaultBasePath: tmp.vaultDir,
+      notices,
+      initialFiles,
+    });
+    const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+    const plugin = new CapturePlugin(env.app, {});
+    plugin.onload();
+
+    const plan = {
+      version: 1,
+      operations: [
+        {
+          id: 'd-hamza',
+          action: 'move',
+          source: '00 Inbox/hamza.md',
+          target: '40 Knowledge/مسئله\u0654 تست.md',
+          source_sha256: noteHash,
+        },
+        {
+          id: 'd-fatha',
+          action: 'move',
+          source: '00 Inbox/fatha.md',
+          target: '40 Knowledge/ک\u064Eلمه.md',
+          source_sha256: noteHash,
+        },
+        {
+          id: 'd-hamza-link',
+          action: 'move_link',
+          source: '00 Inbox/hamza-link.md',
+          target: '50 Library/خانه\u0654 هوشمند.md',
+          source_sha256: noteHash,
+        },
+        {
+          id: 'd-zwnj-ok',
+          action: 'move',
+          source: '00 Inbox/zwnj-ok.md',
+          target: '40 Knowledge/یادگیری\u200Cعمیق.md',
+          source_sha256: noteHash,
+        },
+      ],
+    };
+    fs.writeFileSync(tmp.planPath, JSON.stringify(plan, null, 2), 'utf8');
+
+    const report = await plugin.applyTriagePlan();
+    assert.ok(report);
+    assert.equal(report.plan_archived, true);
+    assert.deepEqual(report.summary, { total: 4, applied: 1, skipped: 3, failed: 0 });
+    assert.equal(env.state.renameCalls.length, 1);
+    assert.equal(env.state.processFrontMatterCalls.length, 1);
+
+    const byId = new Map(report.operations.map(o => [o.id, o]));
+    for (const id of ['d-hamza', 'd-fatha', 'd-hamza-link']) {
+      assert.equal(byId.get(id).status, 'skipped');
+      assert.equal(byId.get(id).reason, 'invalid_target_name');
+    }
+    assert.ok(env.app.vault.getAbstractFileByPath('00 Inbox/hamza.md'));
+    assert.ok(env.app.vault.getAbstractFileByPath('00 Inbox/fatha.md'));
+    assert.ok(env.app.vault.getAbstractFileByPath('00 Inbox/hamza-link.md'));
+
+    assert.equal(byId.get('d-zwnj-ok').status, 'applied');
+    assert.equal(byId.get('d-zwnj-ok').reason, 'ok');
+    assert.equal(env.app.vault.getAbstractFileByPath('00 Inbox/zwnj-ok.md'), null);
+    assert.ok(env.app.vault.getAbstractFileByPath('40 Knowledge/یادگیری\u200Cعمیق.md'));
+    assert.equal(env.state.contents.get('40 Knowledge/یادگیری\u200Cعمیق.md'), noteContent);
+  } finally {
+    tmp.cleanup();
+  }
+});

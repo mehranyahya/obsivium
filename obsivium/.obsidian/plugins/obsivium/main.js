@@ -45,6 +45,7 @@ const TRIAGE_LIST_FIELDS = new Set(['related', 'tags', 'aliases']);
 const TRIAGE_PRESERVED_DATE_FIELDS = new Set(['date', 'date_shamsi']);
 const TRIAGE_UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const TRIAGE_SHA256_RE = /^[0-9a-fA-F]{64}$/;
+const TRIAGE_COMBINING_DIACRITIC_RE = /[\u064B-\u0654]/;
 
 const K = {
   knowledge: {
@@ -2954,7 +2955,7 @@ module.exports = class Capture extends Plugin {
             record(entry, 'skipped', 'target_inside_inbox');
             continue;
           }
-          if (!sanitizeTitleCore(targetCheck.stem)) {
+          if (!sanitizeTitleCore(targetCheck.stem) || TRIAGE_COMBINING_DIACRITIC_RE.test(targetCheck.stem)) {
             record(entry, 'skipped', 'invalid_target_name');
             continue;
           }

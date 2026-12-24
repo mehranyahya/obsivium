@@ -42,15 +42,14 @@
 | Apply Triage Plan | Desktop-only **Apply Triage Plan** (`obsivium:apply-triage-plan`) executes `../_triage/triage_plan.json` (`version: 1`; allowed actions: `move`, `move_link`, `defer`) after checking `alwaysUpdateLinks`, raw-byte `source_sha256`, Inbox-only source, protected-path/traversal/collision guards, and existing target folders; merges frontmatter without touching body/`# H1`, writes a UTF-8 (no BOM) audit report to `../_triage/triage_report_<YYYYMMDD-HHMMSS>.json`, and archives `triage_plan.json` to `triage_plan_applied_<YYYYMMDD-HHMMSS>.json` only when `applied > 0` |
 | Search & Move | `Ctrl+O` (Quick Switcher), `Ctrl+Shift+F` (Search), `Ctrl+Alt+F` (Omnisearch — requires installing and enabling **Omnisearch** separately; its executable files are not bundled in `obsivium.zip`), `Ctrl+M` (Move file) |
 
-### Read-Only Inbox Triage
+### Hybrid Inbox Triage (4-Phase)
 
-[TRIAGE_SPEC.md](./TRIAGE_SPEC.md) defines a strictly **read-only** workflow for AI-assisted batch triage of `00 Inbox/`. `99 System/` is the single source of truth for folders and YAML schemas.
+[TRIAGE_SPEC.md](./TRIAGE_SPEC.md) (v3) defines a **4-phase hybrid** workflow pairing read-only AI discovery with safe, Desktop-only execution via **`Obsivium: Apply Triage Plan`** (`obsivium:apply-triage-plan`). `99 System/` remains the single source of truth for folders and YAML schemas, and all plan/report files live outside the vault in `../_triage/`.
 
-The agent has no write, delete, or shell permissions. It treats note content as untrusted data to prevent prompt injection, skips private or sensitive notes, and prefers linking over merging.
-
-1. Copy `TRIAGE_SPEC.md` outside the live vault and synced folders. Replace `[VAULT_PATH]` in the copy with your local vault path.
-2. Run a local AI agent in **read-only** mode with auto-approve and auto-run disabled. Point it to the copy for a prioritized Persian report (`Move` → `Move + Link` → `Merge Candidate` → `Defer`), merge drafts, and relative-path warnings.
-3. Review and apply changes in Obsidian to preserve internal links and sync integrity. Use `Ctrl+M` for moves, `Ctrl+Alt+X` for template properties, and **Note Composer** for merges.
+1. **Phase 1 — Read-Only Discovery (max 10 active notes):** Run a local AI agent in **read-only** mode (Obsidian CLI or PowerShell fallback) with prompt-injection and privacy guards (`Skipped (Private)`), computing exact raw-byte `source_sha256` digests (CRLF-safe).
+2. **Phase 2 — Plan Generation:** Write `../_triage/triage_plan.json` (`version: 1`; strictly `move`, `move_link`, `defer`; no combining diacritics `U+064B–U+0654` in `target`/`related`; Persian ZWNJ `U+200C` preserved; `Merge Candidate` notes stay human-only).
+3. **Phase 3 — Safe Execution:** Run **Apply Triage Plan** (`obsivium:apply-triage-plan`) on Obsidian Desktop with `alwaysUpdateLinks` enabled. It validates hashes, paths, diacritics (`invalid_target_name`), existing target folders, and case-insensitive collisions, merges frontmatter without touching body/`# H1`, writes a UTF-8 (no BOM) report to `../_triage/triage_report_<YYYYMMDD-HHMMSS>.json`, and archives the plan to `triage_plan_applied_<YYYYMMDD-HHMMSS>.json` only when `applied > 0`.
+4. **Phase 4 — Verify & Review:** Inspect the latest `triage_report_*.json`, run `obsidian unresolved` to verify internal links, and merge any human-only `Merge Candidate` notes manually with **Note Composer**.
 
 ## PDFs, NotebookLM & Selective OCR
 
