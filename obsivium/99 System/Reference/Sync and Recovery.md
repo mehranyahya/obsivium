@@ -17,27 +17,27 @@ Keep the active vault (`obsivium/`) synchronized across Windows and Android with
    - Excluded from Syncthing via `obsivium/.stignore` so device-specific layouts, secrets, and transient writes never collide or leak:
 
 ```text
-/.obsidian/workspace*.json
+(?d)/.obsidian/workspace*.json
 /.obsidian/community-plugins.json
 /.obsidian/plugins/obsivium/data.json
-/.obsidian/plugins/smart-connections/data.json
-/.obsidian/plugins/omnisearch/*.data
-/.obsidian/plugins/omnisearch/cache/
+(?d)/.obsidian/plugins/omnisearch/*.data
+(?d)/.obsidian/plugins/omnisearch/cache/
 /.obsidian/plugins/text-extractor/data.json
-/.smart-env/
-/.smart-connections/
-.trash
+(?d).trash
 .env
 .env.*
-*.tmp
+(?d)*.tmp
+(?d).trashed-*
 (?d).DS_Store
 (?d)Thumbs.db
 (?d)desktop.ini
 ```
 
+`/.obsidian/community-plugins.json` is intentionally ignored so desktop-only and mobile plugin enablement states never conflict across devices; enable **Obsivium** and **OBSIVIUM Dates** once on each device.
+
 3. **Layer 3 — Volatile / Secret Exclusions & Dated Offline Backups**
    - Secrets (`.env`, `.env.*` at any depth), trash (`.trash`), and atomic write temporaries (`*.tmp`) are excluded from Git, Syncthing sync, and external backups.
-   - Sync is not a backup: deletions and conflicts propagate across devices. Always keep dated `.zip` + `.sha256` archives outside `obsivium/` (for example, using the optional repository helper `.\Backup-Vault.ps1 -VaultPath "C:\Vaults\obsivium"` to write into `../OBSIVIUM-Backups/`).
+   - Sync is not a backup: deletions and conflicts propagate across devices. Always keep dated `.zip` + `.sha256` archives outside `obsivium/` (for example, using the optional repository helper `.\Backup-Vault.ps1 -VaultPath "C:\Vaults\obsivium"` — note that the default `-BackupDir` (`../OBSIVIUM-Backups/`) is sibling to the **repository/script directory (`$ScriptDir`)**, not `-VaultPath`, so passing `-BackupDir` explicitly is recommended).
 
 ## Windows & Android Sync Setup
 
@@ -47,7 +47,7 @@ Keep the active vault (`obsivium/`) synchronized across Windows and Android with
 2. Install [Syncthing](https://syncthing.net/downloads/) on Windows and [Syncthing-Fork](https://github.com/researchxxl/syncthing-android) on Android.
 3. Share `obsivium/` as **Send & Receive**, copy the patterns from `obsivium/.stignore` into **Ignore Patterns** on both devices, and enable **File Versioning** on each receiving device.
 4. Preserve `obsivium/.stfolder` (the Syncthing folder marker) and never create files whose names differ only by letter case (Windows and Android filesystems differ on case sensitivity).
-5. On Android, open `obsivium/` in Obsidian and enable **OBSIVIUM Quick Capture** and **OBSIVIUM Dates** in Community plugins.
+5. On Android, open `obsivium/` in Obsidian and enable **Obsivium** and **OBSIVIUM Dates** in Community plugins.
 
 ### Option B: Remotely Save
 
@@ -58,12 +58,12 @@ Keep the active vault (`obsivium/`) synchronized across Windows and Android with
 
 - Install **Omnisearch** and **Text Extractor** from Obsidian Community plugins (or on Windows, run the optional repository helper `Start-Setup.bat`, or `.\Setup-Windows.ps1 -VaultPath "C:\Vaults\obsivium"` against an external live vault).
 - Enable **PDFs**, **Images**, and **Documents** indexing in Omnisearch, and set OCR languages to `eng` + `fas` in Text Extractor.
-- *(Optional repository helper)* `obsivium/90 Attachments/PDFs/` is an **opt-in batch OCR queue** for `scripts/pdf_to_md.py`. When sibling `scripts/` and `.env` sit alongside your live vault (`obsivium/`), run `Extract PDF Text` on Desktop (or `python scripts/pdf_to_md.py`) to save clean searchable Markdown for scanned or reversed (`pdf.js`) Persian/English PDFs into `obsivium/50 Library/PDF Extracts/`. All dashboard `.base` views exclude `type: pdf-extract` and `50 Library/PDF Extracts/`.
+- *(Optional repository helper)* `obsivium/90 Attachments/PDFs/` is an **opt-in batch OCR queue** for `scripts/pdf_to_md.py`. When sibling `scripts/` and `.env` sit alongside your live vault (`obsivium/`), run `Extract PDF Text` on Desktop (or `python scripts/pdf_to_md.py`) to save clean searchable Markdown for scanned or reversed (`pdf.js`) Persian/English PDFs into `obsivium/50 Library/PDF Extracts/`. All 7 `.base` views exclude `note.type != "pdf-extract"`, and `Library.base` plus `Entity-Context.base` (`Related Sources`) also exclude `!file.inFolder("50 Library/PDF Extracts")`.
 
 ## Independent Backups & Recovery Drill
 
-1. Copy `obsivium/` to an external backup archive (or run the optional repository helper `.\Backup-Vault.ps1 -VaultPath "C:\Vaults\obsivium"` from the repository root, which excludes `.stversions`, `.smart-env`, `.stfolder*`, `.trash`, `.env`, `.env.*`, and `*.tmp` recursively at any depth while preserving `.stignore` and `.gitkeep` files).
+1. Copy `obsivium/` to an external backup archive (or run the optional repository helper `.\Backup-Vault.ps1 -VaultPath "C:\Vaults\obsivium"` from the repository root, passing `-BackupDir` explicitly because default `-BackupDir` resolves to `../OBSIVIUM-Backups/` sibling to `$ScriptDir`, not `-VaultPath`). It excludes `.stversions`, `.smart-env`, `.smart-connections`, `.stfolder*`, `.trash`, `.env`, `.env.*`, and `*.tmp` recursively at any depth while preserving `.stignore` and `.gitkeep` files, appending `-2`..`-100` on same-second filename collisions.
 2. Store archives outside the vault (e.g., an external drive or encrypted cloud backup folder). Keep sensitive records encrypted with 7-Zip (`AES-256` + encrypted filenames) outside the general vault.
-3. Periodically verify recovery: extract a dated backup archive (or `obsivium.zip` for a fresh vault) into a temporary folder, check its `.sha256` hash if present, and open the extracted `obsivium` folder in Obsidian via **Open folder as vault**.
+3. Periodically verify recovery: verify the `.sha256` hash if present, and extract the archive — `Backup-Vault.ps1` places vault contents at the **archive root**, so extract directly into a target `obsivium\` folder (whereas `obsivium.zip` is for a fresh vault) — then open that `obsivium` folder in Obsidian via **Open folder as vault**.
 
 [[00 Home|Home]]

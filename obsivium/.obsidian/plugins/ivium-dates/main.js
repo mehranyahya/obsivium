@@ -102,7 +102,7 @@ function validISOTimestamp(value) {
 
 function isoDateValue(value) {
   if (value instanceof Date) {
-    return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : '';
+    return Number.isFinite(value.getTime()) ? localToday(value) : '';
   }
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
@@ -381,6 +381,7 @@ IVIUMDates.datePair = datePair;
 IVIUMDates.gregorianToJalali = gregorianToJalali;
 IVIUMDates.validISO = validISO;
 IVIUMDates.localToday = localToday;
+IVIUMDates.isoDateValue = isoDateValue;
 IVIUMDates.noteDate = noteDate;
 IVIUMDates.samePersianDate = samePersianDate;
 IVIUMDates.fillDates = fillDates;

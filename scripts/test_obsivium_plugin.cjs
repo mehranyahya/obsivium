@@ -2352,7 +2352,9 @@ test('Expand Note hard guards, stale MetadataCache defense, concurrent edit abor
   env.state.pickedValue = 'knowledge';
   const renFail = env.app.vault.getAbstractFileByPath('00 Inbox/RenameFail.md');
   await assert.rejects(() => plugin.expand(renFail), /Disk locked/);
-  assert.ok(notices.some(n => n.message.includes('Disk locked')));
+  assert.equal(notices.filter(n => n.message.includes('Disk locked')).length, 0);
+  await plugin.run(() => plugin.expand(renFail));
+  assert.equal(notices.filter(n => n.message.includes('Disk locked')).length, 1);
   env.app.fileManager.renameFile = origRename;
 });
 
@@ -3761,6 +3763,7 @@ test('Apply Triage Plan: BOM JSON, CRLF raw-byte SHA-256, ZWNJ sanitization, mov
       isDesktopApp: true,
       vaultBasePath: tmp.vaultDir,
       notices,
+      alwaysUpdateLinks: true,
       initialFiles,
     });
     const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
@@ -3846,7 +3849,7 @@ test('Apply Triage Plan: BOM JSON, CRLF raw-byte SHA-256, ZWNJ sanitization, mov
     assert.equal(movedFm.date_shamsi, '1405-09-10');
     assert.equal(Object.hasOwn(movedFm, 'triage_status'), false);
     assert.deepEqual(movedFm.related, ['[[Topic A]]', '[[Topic B]]']);
-    assert.deepEqual(movedFm.tags, ['#exam', '#important']);
+    assert.deepEqual(movedFm.tags, ['exam', 'important']);
     assert.deepEqual(movedFm.aliases, ['Old Alias', 'جست‌وجو']);
 
     // 2) move_link: empty date/date_shamsi populated; lists coerced/merged/deduped; body untouched
@@ -3934,6 +3937,7 @@ test('Apply Triage Plan: hard rejections keep plan unarchived (applied === 0) an
       isDesktopApp: true,
       vaultBasePath: tmp.vaultDir,
       notices,
+      alwaysUpdateLinks: true,
       initialFiles,
     });
     const createdFolders = [];
@@ -4088,6 +4092,7 @@ test('Apply Triage Plan: global aborts, mutex lock, and failed_after_frontmatter
       isDesktopApp: true,
       vaultBasePath: tmp.vaultDir,
       notices: notices3,
+      alwaysUpdateLinks: true,
       initialFiles: { '00 Inbox/fail.md': noteContent },
     });
     const { Exported: Plugin3 } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env3.obsidian });
@@ -4152,6 +4157,7 @@ test('Apply Triage Plan: rejects combining Arabic/Persian diacritics (U+064B-U+0
       isDesktopApp: true,
       vaultBasePath: tmp.vaultDir,
       notices,
+      alwaysUpdateLinks: true,
       initialFiles,
     });
     const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
@@ -4217,4 +4223,472 @@ test('Apply Triage Plan: rejects combining Arabic/Persian diacritics (U+064B-U+0
   } finally {
     tmp.cleanup();
   }
+});
+
+test('Apply Triage Plan: fail-closed alwaysUpdateLinks === undefined, protected folders & vault root, schema checks, tag # stripping, folder/related diacritics, requested_target, source_busy, TOCTOU recheck, and wx EEXIST retry', async () => {
+  const tmp = makeTriageTempEnv();
+  try {
+    const baseNote = '---\ntype: knowledge\n---\n# Base\n\nBody.\n';
+    const baseHash = sha256Hex(baseNote);
+    const projectNote = '---\ntype: project\nstatus: active\n---\n# Proj\n\nBody.\n';
+    const projectHash = sha256Hex(projectNote);
+    const taggedNote = '---\ntype: knowledge\ntags:\n  - "#existing"\n  - "###"\n---\n# Tagged\n\nBody.\n';
+    const taggedHash = sha256Hex(taggedNote);
+
+    // 1) alwaysUpdateLinks === undefined aborts fail-closed (both getConfig and config fallback)
+    const undefinedPlan = {
+      version: 1,
+      operations: [
+        { id: 'u-1', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash },
+      ],
+    };
+    fs.writeFileSync(tmp.planPath, JSON.stringify(undefinedPlan), 'utf8');
+    for (const exposeGetConfig of [true, false]) {
+      const noticesU = [];
+      const envU = createObsidianMock({
+        isDesktopApp: true,
+        vaultBasePath: tmp.vaultDir,
+        notices: noticesU,
+        exposeGetConfig,
+        initialFiles: { '00 Inbox/base.md': baseNote },
+      });
+      if (exposeGetConfig) {
+        envU.app.vault.getConfig = () => undefined;
+      }
+      delete envU.app.vault.config.alwaysUpdateLinks;
+      const { Exported: PluginU } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: envU.obsidian });
+      const pluginU = new PluginU(envU.app, {});
+      pluginU.onload();
+      assert.equal(await pluginU.applyTriagePlan(), null);
+      assert.match(noticesU.at(-1).message, /alwaysUpdateLinks/);
+      assert.equal(fs.existsSync(tmp.planPath), true);
+      assert.equal(fs.readdirSync(tmp.triageDir).some(n => n.startsWith('triage_report_')), false);
+    }
+
+    // 2) Comprehensive per-op validation & protections
+    const initialFiles = {
+      '00 Inbox/base.md': baseNote,
+      '00 Inbox/proj.md': projectNote,
+      '00 Inbox/tagged.md': taggedNote,
+      '00 Inbox/busy.md': baseNote,
+      '00 Inbox/toctou.md': baseNote,
+      '00 Inbox/csharp.md': baseNote,
+      '00 Inbox/defer-ok.md': baseNote,
+      '00 Inbox/zwnj-rel.md': baseNote,
+      '10 Daily/2026-12-14.md': '# Daily\n',
+      '50 Library/PDF Extracts/doc.md': '# Extract\n',
+      '90 Attachments/note.md': '# Att\n',
+      '.stversions/old.md': '# Old\n',
+    };
+    const notices = [];
+    const env = createObsidianMock({
+      isDesktopApp: true,
+      vaultBasePath: tmp.vaultDir,
+      notices,
+      alwaysUpdateLinks: true,
+      initialFiles,
+    });
+    env.state.folders.add('40 Knowledge/ک\u064Eلاس');
+    env.state.folders.add('50 Library/PDF Extracts');
+    env.state.folders.add('90 Attachments');
+    env.state.folders.add('.stversions');
+
+    const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+    const plugin = new CapturePlugin(env.app, {});
+    plugin.onload();
+
+    // Mark busy.md as actively expanding
+    const busyFile = env.app.vault.getAbstractFileByPath('00 Inbox/busy.md');
+    plugin.expandingFiles.add(busyFile);
+
+    // Simulate TOCTOU mtime change on toctou.md during second read
+    const toctouFile = env.app.vault.getAbstractFileByPath('00 Inbox/toctou.md');
+    toctouFile.stat = { mtime: 100 };
+    const origReadBinary = env.app.vault.adapter.readBinary;
+    let toctouReads = 0;
+    env.app.vault.adapter.readBinary = async p => {
+      const res = await origReadBinary(p);
+      if (p === '00 Inbox/toctou.md') {
+        toctouReads++;
+        if (toctouReads === 1) toctouFile.stat.mtime = 200;
+      }
+      return res;
+    };
+
+    const plan = {
+      version: 1,
+      operations: [
+        // Protected folders & vault root
+        { id: 'p-root', action: 'move', source: '00 Inbox/base.md', target: 'RootNote.md', source_sha256: baseHash },
+        { id: 'p-daily-tgt', action: 'move', source: '00 Inbox/base.md', target: '10 Daily/2026-12-20.md', source_sha256: baseHash },
+        { id: 'p-pdf-tgt', action: 'move', source: '00 Inbox/base.md', target: '50 Library/PDF Extracts/New.md', source_sha256: baseHash },
+        { id: 'p-att-tgt', action: 'move', source: '00 Inbox/base.md', target: '90 Attachments/New.md', source_sha256: baseHash },
+        { id: 'p-stv-tgt', action: 'move', source: '00 Inbox/base.md', target: '.stversions/New.md', source_sha256: baseHash },
+        { id: 'p-daily-src', action: 'defer', source: '10 Daily/2026-12-14.md', source_sha256: sha256Hex('# Daily\n') },
+        { id: 'p-pdf-src', action: 'defer', source: '50 Library/PDF Extracts/doc.md', source_sha256: sha256Hex('# Extract\n') },
+        { id: 'p-att-src', action: 'defer', source: '90 Attachments/note.md', source_sha256: sha256Hex('# Att\n') },
+        { id: 'p-stv-src', action: 'defer', source: '.stversions/old.md', source_sha256: sha256Hex('# Old\n') },
+
+        // Schema rejections
+        { id: 'fm-daily', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash, frontmatter: { type: 'daily' } },
+        { id: 'fm-pdf', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash, frontmatter: { type: 'pdf-extract' } },
+        { id: 'fm-hub', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash, frontmatter: { type: 'hub' } },
+        { id: 'fm-guide', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash, frontmatter: { type: 'guide' } },
+        { id: 'fm-unknown', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash, frontmatter: { type: 'unknown' } },
+        { id: 'fm-bad-status-newtype', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash, frontmatter: { type: 'exercise', status: 'active' } },
+        { id: 'fm-bad-status-existing', action: 'defer', source: '00 Inbox/proj.md', source_sha256: projectHash, frontmatter: { status: 'solved' } },
+        { id: 'fm-bad-source-type', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash, frontmatter: { source_type: 'blog' } },
+        { id: 'fm-bad-date-cal', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash, frontmatter: { date: '2026-02-30' } },
+        { id: 'fm-bad-date-fmt', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash, frontmatter: { date: '2026/12/14' } },
+        { id: 'fm-bad-shamsi-31', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash, frontmatter: { date_shamsi: '1405-07-31' } },
+        { id: 'fm-bad-shamsi-m13', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash, frontmatter: { date_shamsi: '1405-13-01' } },
+
+        // Diacritics in target folder and related
+        { id: 'd-folder', action: 'move', source: '00 Inbox/base.md', target: '40 Knowledge/ک\u064Eلاس/Note.md', source_sha256: baseHash },
+        { id: 'd-related', action: 'defer', source: '00 Inbox/base.md', source_sha256: baseHash, frontmatter: { related: ['[[یادگیری\u064E عمیق]]'] } },
+
+        // Concurrency & TOCTOU skips
+        { id: 'c-busy', action: 'defer', source: '00 Inbox/busy.md', source_sha256: baseHash },
+        { id: 'c-toctou', action: 'defer', source: '00 Inbox/toctou.md', source_sha256: baseHash },
+
+        // Valid operations
+        { id: 'ok-defer', action: 'defer', source: '00 Inbox/defer-ok.md', source_sha256: baseHash, frontmatter: { tags: ['#idea'] } },
+        { id: 'ok-tags', action: 'defer', source: '00 Inbox/tagged.md', source_sha256: taggedHash, frontmatter: { tags: ['##exam', '###', '  ', '#Existing'] } },
+        { id: 'ok-zwnj-rel', action: 'defer', source: '00 Inbox/zwnj-rel.md', source_sha256: baseHash, frontmatter: { related: ['[[یادگیری\u200Cعمیق]]'], date_shamsi: '1405-06-31' } },
+        { id: 'ok-csharp', action: 'move', source: '00 Inbox/csharp.md', target: '40 Knowledge/C# Basics.md', source_sha256: baseHash },
+      ],
+    };
+    fs.writeFileSync(tmp.planPath, JSON.stringify(plan, null, 2), 'utf8');
+
+    // Mock fs.writeFileSync to fail once with EEXIST for wx retry verification
+    const realFs = require('node:fs');
+    const writeAttempts = [];
+    const fsSpy = {
+      ...realFs,
+      writeFileSync(filePath, data, opts) {
+        writeAttempts.push({ filePath, flag: opts?.flag });
+        if (writeAttempts.length === 1) {
+          const err = new Error('exists');
+          err.code = 'EEXIST';
+          throw err;
+        }
+        return realFs.writeFileSync(filePath, data, opts);
+      },
+    };
+    const origLoad = Module._load;
+    Module._load = function mocked(request, parent, isMain) {
+      if (request === 'fs') return fsSpy;
+      return origLoad.call(this, request, parent, isMain);
+    };
+    let report;
+    try {
+      report = await plugin.applyTriagePlan();
+    } finally {
+      Module._load = origLoad;
+    }
+
+    assert.ok(report);
+    const byId = new Map(report.operations.map(o => [o.id, o]));
+
+    for (const id of [
+      'p-root', 'p-daily-tgt', 'p-pdf-tgt', 'p-att-tgt', 'p-stv-tgt',
+      'p-daily-src', 'p-pdf-src', 'p-att-src', 'p-stv-src',
+    ]) {
+      assert.equal(byId.get(id).status, 'skipped', id);
+      assert.equal(byId.get(id).reason, 'protected_path', id);
+    }
+    for (const id of [
+      'fm-daily', 'fm-pdf', 'fm-hub', 'fm-guide', 'fm-unknown',
+      'fm-bad-status-newtype', 'fm-bad-status-existing', 'fm-bad-source-type',
+      'fm-bad-date-cal', 'fm-bad-date-fmt', 'fm-bad-shamsi-31', 'fm-bad-shamsi-m13',
+      'd-related',
+    ]) {
+      assert.equal(byId.get(id).status, 'skipped', id);
+      assert.equal(byId.get(id).reason, 'invalid_frontmatter', id);
+    }
+    assert.equal(byId.get('d-folder').reason, 'invalid_target_name');
+    assert.equal(byId.get('c-busy').reason, 'source_busy');
+    assert.equal(byId.get('c-toctou').reason, 'sha256_mismatch');
+
+    // Valid ops
+    assert.equal(byId.get('ok-defer').status, 'applied');
+    assert.equal(byId.get('ok-tags').status, 'applied');
+    const taggedFm = mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get('00 Inbox/tagged.md')).frontmatter);
+    assert.deepEqual(taggedFm.tags, ['existing', 'exam']);
+    assert.equal(byId.get('ok-zwnj-rel').status, 'applied');
+    assert.equal(byId.get('ok-csharp').status, 'applied');
+    assert.equal(byId.get('ok-csharp').target, '40 Knowledge/C Sharp Basics.md');
+    assert.equal(byId.get('ok-csharp').requested_target, '40 Knowledge/C# Basics.md');
+    assert.equal(Object.hasOwn(byId.get('ok-defer'), 'requested_target'), false);
+
+    // Atomic wx write retried on EEXIST and wrote "-2.json"
+    assert.equal(writeAttempts.length, 2);
+    assert.equal(writeAttempts[0].flag, 'wx');
+    assert.equal(writeAttempts[1].flag, 'wx');
+    assert.match(path.basename(writeAttempts[1].filePath), /^triage_report_\d{8}-\d{6}-2\.json$/);
+    assert.equal(fs.existsSync(writeAttempts[1].filePath), true);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('Markdown link parsing in wikilinkTarget() and extractPdfCitationFromActiveEditor() plus ReDoS guard', () => {
+  const extractPath = '50 Library/PDF Extracts/lecture.md';
+  const extractContent =
+    '---\n' +
+    'type: pdf-extract\n' +
+    'source_pdf: "[lecture](<90 Attachments/PDFs/lecture.pdf>)"\n' +
+    '---\n' +
+    '# lecture\n\n' +
+    '## [PDF](90%20Attachments/PDFs/lecture.pdf#page=3)\n\n' +
+    'Body under md pdf link.\n\n' +
+    '## [Web](https://example.com/lecture.pdf#page=3)\n\n' +
+    'Body under external link.\n\n' +
+    '## [[' + '\\a'.repeat(40) + '\n\n' +
+    'Body under malformed heading.\n';
+
+  const env = createObsidianMock({
+    isDesktopApp: true,
+    initialFiles: { [extractPath]: extractContent },
+  });
+  const pdfFile = new env.TFile('90 Attachments/PDFs/lecture.pdf');
+  const extractFile = env.app.vault.getAbstractFileByPath(extractPath);
+  env.state.files.set(pdfFile.path, pdfFile);
+  const extractLines = extractContent.split('\n');
+
+  let cursorLine = extractLines.indexOf('Body under md pdf link.');
+  const activeView = new env.obsidian.MarkdownView();
+  activeView.file = extractFile;
+  activeView.getMode = () => 'source';
+  activeView.editor = {
+    getCursor: () => ({ line: cursorLine, ch: 0 }),
+    getLine: n => extractLines[n],
+  };
+  env.app.workspace.getActiveViewOfType = () => activeView;
+
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const { wikilinkTarget } = CapturePlugin;
+
+  // wikilinkTarget(): wikilinks and Markdown links
+  assert.equal(wikilinkTarget('[[40 Knowledge/Topic A|Alias]]'), '40 Knowledge/Topic A');
+  assert.equal(wikilinkTarget('[[AI.md]]'), 'AI.md');
+  assert.equal(wikilinkTarget('[Label](60%20University/Course.md)'), '60 University/Course');
+  assert.equal(wikilinkTarget('[Label](<60 University/Course.md#Heading?a=1>)'), '60 University/Course');
+  assert.equal(wikilinkTarget('[Bad](https://example.com/page.md)'), '');
+  assert.equal(wikilinkTarget('[Bad](http://example.com/page.md)'), '');
+  assert.equal(wikilinkTarget('[Bad](' + 'mailto:' + 'user' + String.fromCharCode(64) + 'example.com' + ')'), '');
+  assert.equal(wikilinkTarget('[Malformed](path%E0%A4%A.md)'), 'path%E0%A4%A');
+  assert.equal(wikilinkTarget('[A](one.md) text [B](two.md)'), '');
+
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+  const hostProps = { source_pdf: '[lecture](<90 Attachments/PDFs/lecture.pdf>)' };
+
+  assert.equal(
+    plugin.extractPdfCitationFromActiveEditor(extractFile, hostProps),
+    '[PDF](90%20Attachments/PDFs/lecture.pdf#page=3)',
+  );
+
+  // External URL heading ignored
+  cursorLine = extractLines.indexOf('Body under external link.');
+  assert.equal(plugin.extractPdfCitationFromActiveEditor(extractFile, hostProps), '');
+
+  // ReDoS guard finishes well under 50ms
+  cursorLine = extractLines.indexOf('Body under malformed heading.');
+  const t0 = performance.now();
+  assert.equal(plugin.extractPdfCitationFromActiveEditor(extractFile, hostProps), '');
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 50, `Expected < 50ms, got ${elapsed.toFixed(2)}ms`);
+});
+
+test('onunload() clears pending timers, kills active child process, hides progress notice, and blocks post-unload callbacks', async () => {
+  const notices = [];
+  const env = createObsidianMock({ isDesktopApp: true, notices });
+  const pdfFile = new env.TFile('90 Attachments/PDFs/lecture.pdf');
+  const mdPath = '50 Library/PDF Extracts/lecture.md';
+  env.state.files.set(pdfFile.path, pdfFile);
+  env.state.files.set(mdPath, new env.TFile(mdPath));
+
+  let killed = false;
+  let spawnedChild = null;
+  const childProcessMock = {
+    spawn() {
+      spawnedChild = createFakeChild();
+      spawnedChild.kill = () => {
+        killed = true;
+      };
+      return spawnedChild;
+    },
+  };
+  const fsMock = { existsSync: () => true };
+
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+
+  // Track a pending timer to verify clearTimeout on unload
+  let timerFired = false;
+  const pendingPromise = plugin.delay(5000).then(() => {
+    timerFired = true;
+  });
+
+  const origLoad = Module._load;
+  Module._load = function mocked(request, parent, isMain) {
+    if (request === 'child_process') return childProcessMock;
+    if (request === 'fs') return fsMock;
+    return origLoad.call(this, request, parent, isMain);
+  };
+  let extractPromise;
+  try {
+    extractPromise = plugin.extractPdf(pdfFile);
+    assert.ok(spawnedChild);
+    assert.equal(notices.length, 1);
+
+    plugin.onunload();
+    assert.equal(plugin._unloaded, true);
+    assert.equal(killed, true);
+    assert.equal(notices[0].hidden, true);
+    assert.equal(plugin._pendingTimers.size, 0);
+
+    await pendingPromise;
+    assert.equal(timerFired, true);
+
+    // Emit completion after unload -> no new Notice and no tab opened
+    spawnedChild.stdout.emit('data', `OUTPUT:${mdPath}\n`);
+    spawnedChild.emit('close', 0);
+    assert.equal(await extractPromise, null);
+    assert.equal(notices.length, 1);
+    assert.equal(env.openedTabs.length, 0);
+
+    // Direct openExtractedNote() call after unload aborts immediately
+    assert.equal(await plugin.openExtractedNote(mdPath), null);
+    assert.equal(env.openedTabs.length, 0);
+  } finally {
+    Module._load = origLoad;
+  }
+});
+
+test('local timezone isoDateValue() across obsivium and ivium-dates, Windows exit 9009 fallback, HR --- guard, expand notices, and case-insensitive ivium-create', async () => {
+  const notices = [];
+  const initialFiles = {
+    ...loadRealTemplates(),
+    '40 Knowledge/UpToDate.md': '',
+  };
+  const env = createObsidianMock({ isDesktopApp: true, notices, initialFiles });
+  const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+  const { Exported: DatesPlugin } = loadModuleWithMocks(DATES_JS_PATH, { obsidian: env.obsidian });
+
+  // 1) Local timezone isoDateValue() on both plugins
+  const earlyLocal = new Date(2026, 11, 14, 0, 30, 0);
+  assert.equal(CapturePlugin.isoDateValue(earlyLocal), '2026-12-14');
+  assert.equal(DatesPlugin.isoDateValue(earlyLocal), '2026-12-14');
+
+  // 2) Windows exit code 9009 and Store alias stderr trigger py -3 fallback
+  const plugin = new CapturePlugin(env.app, {});
+  plugin.onload();
+  const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+  try {
+    const calls = [];
+    const mockCp = {
+      spawn(cmd, args) {
+        calls.push({ cmd, args });
+        const child = createFakeChild();
+        process.nextTick(() => {
+          if (cmd === 'python') {
+            child.emit('close', 9009);
+          } else {
+            child.emit('close', 0);
+          }
+        });
+        return child;
+      },
+    };
+    const res9009 = await plugin.spawnPdfExtractor(mockCp, '.', 'pdf_to_md.py', 'a.pdf', () => {});
+    assert.equal(res9009.code, 0);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].cmd, 'python');
+    assert.equal(calls[1].cmd, 'py');
+    assert.deepEqual(calls[1].args.slice(0, 1), ['-3']);
+
+    const aliasCalls = [];
+    const mockAliasCp = {
+      spawn(cmd, args) {
+        aliasCalls.push({ cmd, args });
+        const child = createFakeChild();
+        process.nextTick(() => {
+          if (cmd === 'python') {
+            child.stderr.emit('data', 'Python was not found; run without arguments to install from the Microsoft Store.\n');
+            child.emit('close', 1);
+          } else {
+            child.emit('close', 0);
+          }
+        });
+        return child;
+      },
+    };
+    const resAlias = await plugin.spawnPdfExtractor(mockAliasCp, '.', 'pdf_to_md.py', 'a.pdf', () => {});
+    assert.equal(resAlias.code, 0);
+    assert.equal(aliasCalls.length, 2);
+    assert.equal(aliasCalls[1].cmd, 'py');
+  } finally {
+    if (origPlatform) Object.defineProperty(process, 'platform', origPlatform);
+  }
+
+  // 3) Leading --- HR without key: line is NOT skipped as frontmatter
+  const hrDoc = ['---', 'متن فارسی اول', '---', 'English line'];
+  assert.deepEqual(CapturePlugin.computeLineDirections(hrDoc), [null, 'rtl', null, 'ltr']);
+  const hrEditor = createEditorMock(hrDoc);
+  const skipped = plugin.collectRlmSkippedLines(hrEditor, hrDoc.length - 1);
+  assert.equal(skipped.has(1), false);
+  assert.equal(skipped.has(3), false);
+
+  // 4) expand() reports "already up to date" when unchanged, "missing template sections" when appended, and single Notice on rename failure
+  const tmpl = env.state.contents.get('99 System/Templates/01 Knowledge.md');
+  const parsedTmpl = plugin.parseTemplateText(tmpl);
+  const fullBody = parsedTmpl.body.replaceAll('{{title}}', 'UpToDate');
+  const upToDateFile = env.app.vault.getAbstractFileByPath('40 Knowledge/UpToDate.md');
+  env.state.contents.set(upToDateFile.path, `---\ntype: knowledge\ndate: 2026-12-14\ndate_shamsi: "1405-09-23"\naliases: []\nrelated: []\n---\n${fullBody}`);
+
+  notices.length = 0;
+  await plugin.expand(upToDateFile);
+  assert.equal(notices.at(-1).message, 'Note expanded (already up to date).');
+
+  // Remove body so expand appends missing sections
+  env.state.contents.set(upToDateFile.path, '---\ntype: knowledge\ndate: 2026-12-14\ndate_shamsi: "1405-09-23"\naliases: []\nrelated: []\n---\nOnly a note.\n');
+  notices.length = 0;
+  await plugin.expand(upToDateFile);
+  assert.equal(notices.at(-1).message, 'Note expanded with missing template sections.');
+
+  // Single Notice on rename failure via plugin.run(() => plugin.expand(...))
+  const failMoveFile = new env.TFile('00 Inbox/RenameFail.md');
+  env.state.files.set(failMoveFile.path, failMoveFile);
+  env.state.contents.set(failMoveFile.path, 'Body.\n');
+  env.state.pickedValue = 'knowledge';
+  const origRename = env.app.fileManager.renameFile;
+  env.app.fileManager.renameFile = async () => {
+    throw new Error('Rename denied');
+  };
+  notices.length = 0;
+  await plugin.run(() => plugin.expand(failMoveFile));
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].message, /Rename denied/);
+  env.app.fileManager.renameFile = origRename;
+
+  // 5) Case-insensitive ivium-create tokens (Stream, Expand)
+  const processor = plugin._processors.get('ivium-create');
+  const buttons = [];
+  const el = {
+    addClass() {},
+    createEl(_tag, opts) {
+      const btn = { text: opts.text, disabled: false, addEventListener() {} };
+      buttons.push(btn);
+      return btn;
+    },
+  };
+  processor('Stream Expand RESUME Properties', el, { sourcePath: '00 Home.md' });
+  assert.deepEqual(
+    buttons.map(b => b.text),
+    ['Quick Capture', 'Expand Note', 'Resume Last Note', 'Show Properties'],
+  );
 });

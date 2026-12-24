@@ -57,6 +57,16 @@
   padding-inline-start: 5.25em !important;
 }
 
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.HyperMD-list-line-5.ivium-bidi-rtl {
+  padding-right: 6.25em !important;
+  padding-inline-start: 6.25em !important;
+}
+
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.HyperMD-list-line-6.ivium-bidi-rtl {
+  padding-right: 7em !important;
+  padding-inline-start: 7em !important;
+}
+
 .markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.ivium-bidi-rtl :is(.cm-formatting-list, .cm-formatting-list-ul, .cm-formatting-list-ol, .list-bullet) {
   margin-left: 0;
   margin-right: 0;
@@ -248,25 +258,53 @@
   text-align: left;
 }
 
-/* Explicit RTL opt-in via cssclasses: [ivium-rtl], preserving explicit LRM overrides and hard-LTR blocks. */
-.ivium-rtl.markdown-source-view.mod-cm6 .cm-line:not(.ivium-bidi-ltr, .HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout),
-.ivium-rtl .markdown-source-view.mod-cm6 .cm-line:not(.ivium-bidi-ltr, .HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout),
-.ivium-rtl.markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote):not(.ivium-bidi-ltr),
-.ivium-rtl .markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote):not(.ivium-bidi-ltr) {
+/* Explicit RTL opt-in via cssclasses: [ivium-rtl], preserving explicit LRM overrides and hard-LTR blocks.
+   :not(.ivium-ltr) mirrors plugin JS precedence so ivium-ltr always wins if both classes are present. */
+.ivium-rtl:not(.ivium-ltr).markdown-source-view.mod-cm6 .cm-line:not(.ivium-bidi-ltr, .HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout),
+.ivium-rtl:not(.ivium-ltr) .markdown-source-view.mod-cm6 .cm-line:not(.ivium-bidi-ltr, .HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout),
+.ivium-rtl:not(.ivium-ltr).markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote):not(.ivium-bidi-ltr),
+.ivium-rtl:not(.ivium-ltr) .markdown-rendered :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote):not(.ivium-bidi-ltr) {
   direction: rtl;
   unicode-bidi: isolate;
   text-align: right;
 }
 
-/* Hard LTR isolation for technical blocks, metadata, Bases, and callout headers. */
-.markdown-source-view.mod-cm6 .cm-line:is(.HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout),
+/* Reading View fallback geometry for cssclasses: [ivium-rtl] when the plugin is disabled. */
+.ivium-rtl:not(.ivium-ltr).markdown-rendered :is(ul, ol, blockquote):not(.ivium-bidi-ltr),
+.ivium-rtl:not(.ivium-ltr) .markdown-rendered :is(ul, ol, blockquote):not(.ivium-bidi-ltr) {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding-left: 0;
+  padding-inline-end: 0;
+}
+
+.ivium-rtl:not(.ivium-ltr).markdown-rendered :is(ul, ol):not(.ivium-bidi-ltr),
+.ivium-rtl:not(.ivium-ltr) .markdown-rendered :is(ul, ol):not(.ivium-bidi-ltr) {
+  padding-right: var(--list-indent, 2em);
+  padding-inline-start: var(--list-indent, 2em);
+  margin-inline-start: 0;
+}
+
+.ivium-rtl:not(.ivium-ltr).markdown-rendered blockquote:not(.ivium-bidi-ltr),
+.ivium-rtl:not(.ivium-ltr) .markdown-rendered blockquote:not(.ivium-bidi-ltr) {
+  border-left: 0;
+  border-inline-end: 0;
+  border-right: var(--blockquote-border-thickness, 2px) solid var(--blockquote-border-color, var(--interactive-accent));
+  border-inline-start: var(--blockquote-border-thickness, 2px) solid var(--blockquote-border-color, var(--interactive-accent));
+  padding-right: 1.25em;
+  padding-inline-start: 1.25em;
+}
+
+/* Hard LTR isolation for technical blocks, metadata, Bases, and callout headers.
+   computeLineDirections() leaves > [!type] callout headers untagged while tagging RTL body lines .ivium-bidi-rtl. */
+.markdown-source-view.mod-cm6 .cm-line:is(.HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout:not(.ivium-bidi-rtl)),
 .markdown-source-view.mod-cm6 .cm-line :is(.cm-inline-code, .cm-table-widget),
-.markdown-source-view.mod-cm6 .cm-content :is(.HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout, .cm-inline-code, .cm-table-widget),
+.markdown-source-view.mod-cm6 .cm-content :is(.HyperMD-codeblock, .HyperMD-frontmatter, .HyperMD-math, .HyperMD-callout:not(.ivium-bidi-rtl), .cm-inline-code, .cm-table-widget),
 .markdown-rendered.markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title),
-.ivium-rtl.markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title),
-.ivium-rtl .markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title),
-.ivium-rtl.markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title) :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote),
-.ivium-rtl .markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title) :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote),
+.ivium-rtl:not(.ivium-ltr).markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title),
+.ivium-rtl:not(.ivium-ltr) .markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title),
+.ivium-rtl:not(.ivium-ltr).markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title) :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote),
+.ivium-rtl:not(.ivium-ltr) .markdown-rendered :is(pre, code, .math, mjx-container, .metadata-container, .bases-view, .bases-table, .callout-title) :is(p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote),
 .math,
 mjx-container,
 .metadata-container,
@@ -301,7 +339,19 @@ mjx-container,
     padding-inline-start: 3.8em !important;
   }
 
-  .markdown-rendered :is(ul, ol).ivium-bidi-rtl {
+  .markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.HyperMD-list-line-5.ivium-bidi-rtl {
+    padding-right: 4.5em !important;
+    padding-inline-start: 4.5em !important;
+  }
+
+  .markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line.HyperMD-list-line-6.ivium-bidi-rtl {
+    padding-right: 5em !important;
+    padding-inline-start: 5em !important;
+  }
+
+  .markdown-rendered :is(ul, ol).ivium-bidi-rtl,
+  .ivium-rtl:not(.ivium-ltr).markdown-rendered :is(ul, ol):not(.ivium-bidi-ltr),
+  .ivium-rtl:not(.ivium-ltr) .markdown-rendered :is(ul, ol):not(.ivium-bidi-ltr) {
     padding-right: 1.35em;
     padding-inline-start: 1.35em;
   }

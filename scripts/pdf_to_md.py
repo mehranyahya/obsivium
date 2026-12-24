@@ -125,9 +125,24 @@ def emit_error(message: str) -> None:
     print(single_line, file=sys.stderr, flush=True)
 
 
-def load_dotenv_if_present(paths: Iterable[Path]) -> None:
+def _parse_dotenv_value(raw_value: str) -> str:
+    """Parse a .env value, preserving '#' inside quotes and stripping unquoted inline comments."""
+    trimmed_left = raw_value.lstrip()
+    if trimmed_left and trimmed_left[0] in {"'", '"'}:
+        quote = trimmed_left[0]
+        end_idx = trimmed_left.find(quote, 1)
+        if end_idx != -1:
+            trailing = trimmed_left[end_idx + 1 :].strip()
+            if not trailing or trailing.startswith("#"):
+                return trimmed_left[1:end_idx]
+        return trimmed_left.rstrip()
+    return re.split(r"\s+#", raw_value, maxsplit=1)[0].strip()
+
+
+def load_dotenv_if_present(paths: Iterable[Path] | None = None) -> None:
     """Populate missing environment variables from .env files without external packages."""
-    for env_path in paths:
+    env_paths = (REPO_ROOT / ".env",) if paths is None else paths
+    for env_path in env_paths:
         if not env_path.is_file():
             continue
         try:
@@ -142,12 +157,10 @@ def load_dotenv_if_present(paths: Iterable[Path]) -> None:
                 line = line[len("export "):].strip()
             if "=" not in line:
                 continue
-            key, value = line.split("=", 1)
+            key, raw_value = line.split("=", 1)
             key = key.strip()
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-                value = value[1:-1]
-            if key and not os.environ.get(key):
+            value = _parse_dotenv_value(raw_value)
+            if key and key not in os.environ:
                 os.environ[key] = value
 
 
@@ -166,7 +179,7 @@ def discover_pdfs(target: Path) -> list[Path]:
     for path in sorted(target.rglob("*")):
         if not path.is_file() or path.suffix.lower() != ".pdf":
             continue
-        if any(part in IGNORED_DIR_NAMES for part in path.parts):
+        if any(part in IGNORED_DIR_NAMES for part in path.relative_to(target).parts):
             continue
         pdfs.append(path)
     return pdfs
@@ -409,7 +422,7 @@ def _validate_flow_mapping(flow_text: str) -> None:
     buf: list[str] = []
     in_quote: str | None = None
     escaped = False
-    nested_depth = 0
+    nested_stack: list[str] = []
     for ch in inner:
         if escaped:
             buf.append(ch)
@@ -428,15 +441,21 @@ def _validate_flow_mapping(flow_text: str) -> None:
             continue
         if in_quote is None:
             if ch in ("[", "{"):
-                nested_depth += 1
-            elif ch in ("]", "}"):
-                nested_depth -= 1
-            elif ch == "," and nested_depth == 0:
+                nested_stack.append(ch)
+            elif ch == "]":
+                if not nested_stack or nested_stack[-1] != "[":
+                    raise InvalidFrontmatterError(f"Malformed YAML flow mapping: {flow_text!r}")
+                nested_stack.pop()
+            elif ch == "}":
+                if not nested_stack or nested_stack[-1] != "{":
+                    raise InvalidFrontmatterError(f"Malformed YAML flow mapping: {flow_text!r}")
+                nested_stack.pop()
+            elif ch == "," and not nested_stack:
                 entries.append("".join(buf).strip())
                 buf = []
                 continue
         buf.append(ch)
-    if in_quote is not None or nested_depth != 0:
+    if in_quote is not None or nested_stack:
         raise InvalidFrontmatterError(f"Malformed YAML flow mapping: {flow_text!r}")
     entries.append("".join(buf).strip())
     for idx, entry in enumerate(entries):
@@ -1096,7 +1115,7 @@ def atomic_create_new_text(dest: Path, content: str) -> None:
             excl_fd = os.open(
                 str(dest),
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                0o644,
+                0o600,
             )
             excl_opened = False
             try:
@@ -1306,17 +1325,37 @@ def is_openai_host(url: str | None) -> bool:
     return host == "api.openai.com"
 
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _validate_endpoint_scheme(parsed: urllib.parse.SplitResult, raw_url: str, label: str) -> None:
+    """Require https:// except for strict loopback http:// endpoints."""
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+        raise ValueError(f"Invalid {label}: {raw_url!r}")
+    if scheme == "http":
+        host = parsed.hostname.lower().rstrip(".")
+        if host not in _LOOPBACK_HOSTS:
+            raise ValueError(
+                f"Insecure http:// {label} is not allowed for non-loopback host {parsed.hostname!r}; use https://."
+            )
+
+
 def normalize_openai_chat_url(base_url: str) -> str:
     """Validate an OpenAI-compatible base URL and normalize it to end with /chat/completions."""
-    cleaned = base_url.strip().rstrip("/")
+    cleaned = base_url.strip()
     if not cleaned:
         return ""
     parsed = urllib.parse.urlsplit(cleaned)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        raise ValueError(f"Invalid OpenAI-compatible base URL: {base_url!r}")
-    if not cleaned.endswith("/chat/completions"):
-        cleaned = f"{cleaned}/chat/completions"
-    return cleaned
+    _validate_endpoint_scheme(parsed, base_url, "OpenAI-compatible base URL")
+    if parsed.query or parsed.fragment:
+        raise ValueError(
+            f"OpenAI-compatible base URL must not include query string or fragment: {base_url!r}"
+        )
+    path = parsed.path.rstrip("/")
+    if not path.endswith("/chat/completions"):
+        path = f"{path}/chat/completions"
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
 
 
 def resolve_provider(args: argparse.Namespace, env: Mapping[str, str] | None = None) -> str:
@@ -1355,28 +1394,44 @@ def resolve_openai_base_url(args: argparse.Namespace, env: Mapping[str, str] | N
 
 
 def resolve_gemini_base_url(args: argparse.Namespace, env: Mapping[str, str] | None = None) -> str:
-    """Resolve Gemini base URL from explicit --base-url or GEMINI_BASE_URL."""
+    """Resolve and validate Gemini base URL from explicit --base-url or GEMINI_BASE_URL."""
     env_map = os.environ if env is None else env
-    return (
+    raw = (
         (getattr(args, "base_url", None) or "").strip()
         or env_map.get("GEMINI_BASE_URL", "").strip()
     )
+    if not raw:
+        return ""
+    parsed = urllib.parse.urlsplit(raw)
+    _validate_endpoint_scheme(parsed, raw, "Gemini base URL")
+    return raw
 
 
 def resolve_model(
     args: argparse.Namespace,
     target_url: str = "",
     env: Mapping[str, str] | None = None,
+    provider: str | None = None,
 ) -> str:
     """Resolve model ID from CLI flags, env vars, and target host defaults."""
     env_map = os.environ if env is None else env
-    default_model = DEFAULT_OPENROUTER_MODEL if is_openrouter_host(target_url) else DEFAULT_MODEL
-    return (
-        (getattr(args, "model", None) or "").strip()
-        or env_map.get("PDF_API_MODEL", "").strip()
-        or env_map.get("GEMINI_MODEL", "").strip()
-        or default_model
+    resolved_provider = (
+        resolve_provider(args, env=env_map)
+        if provider is None or provider.strip().lower() == "auto"
+        else provider.strip().lower()
     )
+    default_model = DEFAULT_OPENROUTER_MODEL if is_openrouter_host(target_url) else DEFAULT_MODEL
+    cli_model = (getattr(args, "model", None) or "").strip()
+    if cli_model:
+        return cli_model
+    pdf_api_model = env_map.get("PDF_API_MODEL", "").strip()
+    if pdf_api_model:
+        return pdf_api_model
+    if resolved_provider == "gemini":
+        gemini_model = env_map.get("GEMINI_MODEL", "").strip()
+        if gemini_model:
+            return gemini_model
+    return default_model
 
 
 def required_api_key_env_var(provider: str, target_url: str = "") -> str:
@@ -2269,7 +2324,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--model",
         default=None,
         help=(
-            f"Model ID (defaults to PDF_API_MODEL, GEMINI_MODEL, "
+            f"Model ID (defaults to PDF_API_MODEL, GEMINI_MODEL for Gemini, "
             f"{DEFAULT_OPENROUTER_MODEL} on openrouter.ai, or {DEFAULT_MODEL})."
         ),
     )
@@ -2309,7 +2364,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     configure_stdio()
-    load_dotenv_if_present([Path.cwd() / ".env", REPO_ROOT / ".env"])
+    load_dotenv_if_present()
     args = parse_args(argv)
 
     if args.chunk_size < 1:
@@ -2334,11 +2389,15 @@ def main(argv: list[str] | None = None) -> int:
             emit_error(f"Error: {exc}")
             return 1
         gemini_base_url = ""
-        model = resolve_model(args, target_url=endpoint_url)
+        model = resolve_model(args, target_url=endpoint_url, provider=provider)
     else:
         endpoint_url = ""
-        gemini_base_url = resolve_gemini_base_url(args)
-        model = resolve_model(args, target_url=gemini_base_url)
+        try:
+            gemini_base_url = resolve_gemini_base_url(args)
+        except ValueError as exc:
+            emit_error(f"Error: {exc}")
+            return 1
+        model = resolve_model(args, target_url=gemini_base_url, provider=provider)
 
     input_target = Path(args.input_path)
     output_dir = Path(args.output_dir)
@@ -2473,10 +2532,17 @@ def main(argv: list[str] | None = None) -> int:
                 continue
 
             status = meta.get("status", "").strip().lower()
-            if status == "complete" or not status:
+            if status == "complete":
                 print(f"[skip] {dest} (already complete; pass --force to overwrite)", flush=True)
                 emit_status(f"OUTPUT:{output_report_path(dest)}")
                 skipped += 1
+                continue
+
+            if not status:
+                emit_error(
+                    f"Error: existing extract {dest} is missing 'status'; pass --force to overwrite."
+                )
+                failed += 1
                 continue
 
             if status == "partial":

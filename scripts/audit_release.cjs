@@ -12,11 +12,21 @@ const BINARY_EXTENSIONS = new Set([
 ]);
 
 const LOCAL_TOKEN_WORD = 'iv' + 'ium';
+const BS = String.fromCharCode(92);
 const DRIVE_PATH_RE = /[A-Za-z]:[/\\]/g;
 const USERS_PATH_RE = /users[/\\]/i;
 const LIVE_VAULT_RE = new RegExp(`live[/\\\\]obs${LOCAL_TOKEN_WORD}`, 'i');
-const STANDALONE_LOCAL_TOKEN_RE = new RegExp(`(?<!obs)${LOCAL_TOKEN_WORD}(?![-\\w])`, 'i');
+const STANDALONE_LOCAL_TOKEN_RE = new RegExp(`(?<!obs)${LOCAL_TOKEN_WORD}(?![-A-Za-z0-9])`, 'i');
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const SECRET_PATTERNS = [
+  ['google_api_key', new RegExp('AI' + 'za[0-9A-Za-z_-]{35}')],
+  ['sk_api_key', new RegExp('(?<![A-Za-z0-9_])' + 'sk' + '-[0-9A-Za-z_-]{20,}')],
+  ['github_pat', new RegExp('gh' + 'p_[0-9A-Za-z]{36}')],
+  ['aws_access_key', new RegExp('AK' + 'IA[0-9A-Z]{16}')],
+];
+const UNC_PATH_RE = new RegExp(
+  `(?:${BS.repeat(4)}(?!${BS.repeat(2)})[A-Za-z0-9._-]{2,}${BS.repeat(2)}[A-Za-z0-9._$-]+|${BS.repeat(8)}[A-Za-z0-9._-]{2,}${BS.repeat(4)}[A-Za-z0-9._$-]+)`,
+);
 
 const ALLOWED_TEST_FIXTURE_FILE = 'scripts/test_obsivium_plugin.cjs';
 const ALLOWED_TEST_FIXTURE_TOKEN = `${String.fromCharCode(67)}:/temp/evil.md`;
@@ -85,6 +95,61 @@ function runUnitTests() {
   return { ok: true, summary: `${passed}/${total}` };
 }
 
+function isWindowsStorePythonStub(result) {
+  if (result.error && result.error.code === 'ENOENT') return true;
+  if (result.status === 9009) return true;
+  const output = `${result.stderr || ''}${result.stdout || ''}`;
+  return result.status !== 0 && /Microsoft Store|WindowsApps\\python/i.test(output);
+}
+
+function runPythonUnitTests() {
+  const pyArgs = ['-B', '-m', 'unittest', 'scripts/test_pdf_to_md.py'];
+  const pyEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
+  let runner = 'python';
+  let result = spawnSync('python', pyArgs, {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    env: pyEnv,
+  });
+
+  if (process.platform === 'win32' && isWindowsStorePythonStub(result)) {
+    runner = 'py -3';
+    result = spawnSync('py', ['-3', ...pyArgs], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env: pyEnv,
+    });
+  }
+
+  const combined = `${result.stdout || ''}${result.stderr || ''}`;
+  const ranMatch = combined.match(/Ran (\d+) tests? in /);
+  const total = ranMatch ? Number(ranMatch[1]) : '?';
+  const failMatch = combined.match(/failures=(\d+)/);
+  const errMatch = combined.match(/errors=(\d+)/);
+  const failures = failMatch ? Number(failMatch[1]) : 0;
+  const errors = errMatch ? Number(errMatch[1]) : 0;
+  const hasOk = /^OK(?:\s|\(|$)/m.test(combined);
+
+  if (result.error || result.status !== 0 || !hasOk) {
+    process.stderr.write(combined);
+    const reason = result.error ? result.error.code || result.error.message : `code ${result.status}`;
+    console.error(`[FAIL] Python unit tests (${runner}) exited with ${reason}`);
+    return { ok: false, summary: 'failed' };
+  }
+
+  console.log(`[PASS] Python unit tests (${runner}): ${total}/${total} passed (fail=${failures}, errors=${errors}, exit=0)`);
+  return { ok: true, summary: `${total}/${total}` };
+}
+
+function findFirstCrLine(buf) {
+  let lineNo = 1;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0x0d) return lineNo;
+    if (buf[i] === 0x0a) lineNo++;
+  }
+  return 1;
+}
+
 function listTrackedFiles() {
   const result = spawnSync('git', ['-c', 'core.quotepath=false', 'ls-files', '-z'], {
     cwd: REPO_ROOT,
@@ -104,6 +169,7 @@ function scanFiles(files) {
   let scanned = 0;
   let baselineAllowed = 0;
   let fixtureAllowed = 0;
+  let batCrlfVerified = false;
 
   for (const relPath of files) {
     const ext = path.extname(relPath).toLowerCase();
@@ -118,6 +184,23 @@ function scanFiles(files) {
     const buf = fs.readFileSync(fullPath);
     if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
       findings.push({ file: relPath, line: 0, kind: 'utf8_bom', text: 'File starts with UTF-8 BOM (EF BB BF)' });
+    }
+
+    if (ext === '.bat') {
+      if (relPath === 'Start-Setup.bat') {
+        if (buf.includes(Buffer.from('\r\n'))) {
+          batCrlfVerified = true;
+        } else {
+          findings.push({ file: relPath, line: 0, kind: 'bat_missing_crlf', text: 'Expected CRLF line endings in Start-Setup.bat' });
+        }
+      }
+    } else if (buf.includes(0x0d)) {
+      findings.push({
+        file: relPath,
+        line: findFirstCrLine(buf),
+        kind: 'cr_line_ending',
+        text: 'File contains CR (\\r) byte(s); expected LF only',
+      });
     }
 
     const content = buf.toString('utf8');
@@ -159,6 +242,16 @@ function scanFiles(files) {
         }
       }
 
+      for (const [kind, re] of SECRET_PATTERNS) {
+        if (re.test(line)) {
+          findings.push({ file: relPath, line: lineNo, kind: `secret(${kind})`, text: truncate(line) });
+        }
+      }
+
+      if (UNC_PATH_RE.test(line)) {
+        findings.push({ file: relPath, line: lineNo, kind: 'unc_path', text: truncate(line) });
+      }
+
       EMAIL_RE.lastIndex = 0;
       while ((m = EMAIL_RE.exec(line)) !== null) {
         const allowFn = EMAIL_ALLOWLIST.get(relPath);
@@ -171,7 +264,7 @@ function scanFiles(files) {
     }
   }
 
-  return { scanned, findings, baselineAllowed, fixtureAllowed };
+  return { scanned, findings, baselineAllowed, fixtureAllowed, batCrlfVerified };
 }
 
 function truncate(text, max = 160) {
@@ -180,21 +273,22 @@ function truncate(text, max = 160) {
 
 function main() {
   const testResult = runUnitTests();
+  const pyTestResult = runPythonUnitTests();
   const files = listTrackedFiles();
-  const { scanned, findings, baselineAllowed, fixtureAllowed } = scanFiles(files);
+  const { scanned, findings, baselineAllowed, fixtureAllowed, batCrlfVerified } = scanFiles(files);
 
   if (findings.length === 0) {
     console.log(
-      `[PASS] Leak/encoding scan: 0 unexpected hits across ${scanned} tracked text files (baseline-allowlisted: ${baselineAllowed}, test-fixture: ${fixtureAllowed})`,
+      `[PASS] Leak/encoding/EOL scan: 0 unexpected hits across ${scanned} tracked text files (baseline-allowlisted: ${baselineAllowed}, test-fixture: ${fixtureAllowed}, Start-Setup.bat CRLF: ${batCrlfVerified ? 'verified' : 'missing'})`,
     );
   } else {
-    console.error(`[FAIL] Leak/encoding scan: ${findings.length} unexpected hit(s) across ${scanned} tracked text files:`);
+    console.error(`[FAIL] Leak/encoding/EOL scan: ${findings.length} unexpected hit(s) across ${scanned} tracked text files:`);
     for (const f of findings) {
       console.error(`  ${f.file}:${f.line} [${f.kind}] ${f.text}`);
     }
   }
 
-  if (!testResult.ok || findings.length > 0) {
+  if (!testResult.ok || !pyTestResult.ok || findings.length > 0) {
     process.exit(1);
   }
   process.exit(0);

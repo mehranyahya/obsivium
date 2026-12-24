@@ -44,14 +44,14 @@ OBSIVIUM طوری طراحی شده که تمام یادداشت‌برداری 
 
 **روی مک و لینوکس:**
 1. پوشهٔ استخراج‌شدهٔ `obsivium` را در `<VaultPath>` قرار دهید و در Obsidian گزینهٔ **Open folder as vault** را انتخاب کنید.
-2. پس از بازشدن والت، از `Settings → Community plugins` حالت **Restricted Mode** را خاموش کنید و پلاگین‌های **OBSIVIUM Quick Capture** (`obsivium`) و **OBSIVIUM Dates** (`ivium-dates`) را فعال نمایید.
+2. پس از بازشدن والت، از `Settings → Community plugins` حالت **Restricted Mode** را خاموش کنید و پلاگین‌های **Obsivium** (`obsivium`) و **OBSIVIUM Dates** (`ivium-dates`) را فعال نمایید.
 
 **روی اندروید (دقیقاً به این ترتیب):**
 1. پوشهٔ `obsivium` را در حافظهٔ اشتراکی گوشی قرار دهید (از طریق استخراج `obsivium.zip` یا همگام‌سازی با Syncthing-Fork).
 2. در Obsidian موبایل گزینهٔ `Device storage` (حافظهٔ اشتراکی برای Syncthing) را انتخاب کنید.
 3. مجوز دسترسی به حافظه و فایل‌ها (storage/file access) را تأیید نمایید.
 4. پوشهٔ استخراج‌شدهٔ `obsivium` را به‌عنوان والت باز کنید.
-5. **پس از بازشدن والت**، به `Settings → Community plugins` بروید، **Restricted Mode** را خاموش کنید و پلاگین‌های `obsivium` (**OBSIVIUM Quick Capture**) و `ivium-dates` (**OBSIVIUM Dates**) را فعال نمایید.
+5. **پس از بازشدن والت**، به `Settings → Community plugins` بروید، **Restricted Mode** را خاموش کنید و پلاگین‌های `obsivium` (**Obsivium**) و `ivium-dates` (**OBSIVIUM Dates**) را فعال نمایید.
 
 ### ۳ تلهٔ واقعی تازه‌کارها (و راه حل فوری)
 
@@ -195,10 +195,10 @@ related: []
 
 ### سناریوی ۳: نوشتن دوزبانه (فارسی/انگلیسی) و مطالعهٔ PDF
 
-1. **Auto-BiDi هوشمند و جداسازی LTR:** افزونهٔ `obsivium` در حالت ویرایش (خطوط قابل‌مشاهده) و نمای خواندن، تعداد حروف فارسی/عربی را با حروف لاتین می‌سنجد؛ در صورت برابری یا برتری حروف RTL خط راست‌به‌چپ (`ivium-bidi-rtl`) می‌شود و بلوک‌های لیستِ هم‌جوار نیز یکپارچه ارزیابی می‌شوند تا در لیست‌های غالب RTL، آیتم‌های دوزبانهٔ دارای حروف فارسی/عربی هم‌جهت بمانند. هم‌زمان `ivium-rtl.css` بلوک‌های کد، فرمول‌های خطی و بلوکی (`$<expr>$` و `$$<math>$$`)، فرانت‌متر، جدول‌های Bases و هدر Callout را اکیداً چپ‌به‌راست نگه می‌دارد (برای اجبار LTR یا RTL روی کل یک یادداشت می‌توانید به‌ترتیب `cssclasses: [ivium-ltr]` یا `cssclasses: [ivium-rtl]` اضافه کنید؛ جداسازی سخت LTR بلوک‌های فنی و نشانگر صریح LRM همچنان حفظ می‌شود).
+1. **Auto-BiDi هوشمند و جداسازی LTR:** افزونهٔ `obsivium` در حالت ویرایش (خطوط قابل‌مشاهده) و نمای خواندن، پس از حذف نشانگرها و توکن‌های غیرمتنی، ابتدا جهت **اولین کاراکتر قوی** را بررسی می‌کند: اگر اولین کاراکتر قوی RTL باشد خط بلافاصله راست‌به‌چپ (`ivium-bidi-rtl`) می‌شود (حتی اگر تعداد حروف لاتین بیشتر باشد)، و تنها وقتی اولین کاراکتر قوی LTR باشد با شمارش حروف (`rtlCount >= ltrCount`) تصمیم می‌گیرد. نشانگر صریح RLM (`\u200F`) یا LRM (`\u200E`) بعد از پیشوند Markdown همیشه اولویت دارد و بلوک‌های لیست هم‌جوار نیز یکپارچه ارزیابی می‌شوند تا در لیست‌های غالب RTL، آیتم‌های دوزبانهٔ دارای حروف فارسی/عربی هم‌جهت بمانند. هم‌زمان `ivium-rtl.css` بلوک‌های کد، فرمول‌های خطی و بلوکی (`$<expr>$` و `$$<math>$$`)، فرانت‌متر و جدول‌های Bases را اکیداً چپ‌به‌راست نگه می‌دارد؛ هدر Callout در نمای خواندن (`.callout-title`) و در Live Preview (خط `> [!type]` با `.HyperMD-callout:not(.ivium-bidi-rtl)`) چپ‌به‌راست می‌ماند، در حالی که خطوط بدنهٔ فارسی Callout در Live Preview با فعال‌بودن پلاگین `obsivium` برچسب `.ivium-bidi-rtl` می‌گیرند و راست‌به‌چپ رندر می‌شوند (برای اجبار LTR یا RTL روی کل یک یادداشت می‌توانید به‌ترتیب `cssclasses: [ivium-ltr]` یا `cssclasses: [ivium-rtl]` اضافه کنید؛ جداسازی سخت LTR بلوک‌های فنی، هدر Callout و نشانگر صریح LRM همچنان حفظ می‌شود).
 2. **چه زمانی `Insert RLM` بزنیم؟** وقتی خطی فارسی است اما با کلمهٔ انگلیسی، اصطلاح فنی یا لینک آغاز می‌شود و چپ‌چین می‌افتد، مثل:
    - قبل: `- API کاراکتر RLM را دقیقاً بعد از پیشوند خط تیره می‌گذارد`
-   - با اجرای **`Insert RLM`** (`obsivium:insert-rlm`)، کاراکتر `\u200F` دقیقاً **بعد از** پیشوند Markdown (`- `، `* `، `+ `، `1. `، `- [ ] `، `# ` یا `> `) درج می‌شود تا خط راست‌چین شود و ساختار لیست خراب نگردد. اجرای دوباره آن را حذف می‌کند (Toggle) و خطوط خالی، فرانت‌متر، بلوک کد، `$$` و `---` را دست‌نخورده می‌گذارد.
+   - با اجرای **`Insert RLM`** (`obsivium:insert-rlm`)، کاراکتر `\u200F` دقیقاً **بعد از** پیشوند Markdown (شامل `> ` حتی تو در تو، `# ` تا `###### `، `- `، `* `، `+ `، `1. `، `1) `، چک‌باکس `- [ ] ` / `[x]` و چک‌باکس escapeشدهٔ `\[ \]` / `\[x\]`) درج می‌شود تا خط راست‌چین شود و ساختار لیست خراب نگردد. اجرای دوباره آن را حذف می‌کند (Toggle) و خطوط خالی، فرانت‌متر، بلوک کد، `$$` و خطوط افقی (`---`، `***`، `___`) را دست‌نخورده می‌گذارد.
 3. **ارجاع خودکار صفحهٔ PDF زیر `## Notes`:** اگر یادداشتی با `type: pdf-extract` در حالت ویرایش (`source` / Live Preview) باز باشد و مکان‌نما زیر هدینگی به شکل `## [[90 Attachments/PDFs/Book.pdf#page=12|صفحه 12]]` منطبق با `source_pdf` قرار داشته باشد، با اجرای `New Knowledge` سطر `Source: [[90 Attachments/PDFs/Book.pdf#page=12|صفحه 12]]` خودکار زیر `## Notes` یادداشت جدید درج می‌شود (در بازه‌های چندصفحه‌ای مثل `صفحات 1 تا 5` یا `pages 1-5` عمداً درج نمی‌شود).
 
 ---
@@ -224,7 +224,7 @@ related: []
 | `obsivium:show-properties` | `Show Properties` | بازکردن پنل هسته‌ای `file-properties` در سایدبار راست |
 | `obsivium:insert-rlm` | `Insert RLM` | درج یا حذف `\u200F` پس از پیشوند خط در ویرایشگر |
 | `obsivium:extract-pdf-md` | `Extract PDF Text` | **فقط دسکتاپ** و تنها در صورت وجود `scripts/pdf_to_md.py`؛ همچنین در منوی راست‌کلیک `.pdf` |
-| `obsivium:apply-triage-plan` | `Apply Triage Plan` | **فقط دسکتاپ**؛ اجرای امن `../_triage/triage_plan.json` (`version: 1`؛ فقط `move` / `move_link` / `defer`) با بررسی `alwaysUpdateLinks`، `source_sha256` بایت خام، گارد مسیرهای محافظت‌شده/تعارض/نبود پوشهٔ مقصد و رد اعراب/همزهٔ ترکیبی (`U+064B–U+0654`) در نام فایل مقصد با `invalid_target_name` (با حفظ نیم‌فاصلهٔ فارسی `\u200C`)، ادغام فرانت‌متر (حفظ `date`/`date_shamsi` و بدنه/`# H1`)، گزارش UTF-8 بدون BOM در `../_triage/triage_report_<YYYYMMDD-HHMMSS>.json` و بایگانی به `triage_plan_applied_<YYYYMMDD-HHMMSS>.json` **فقط** در صورت `applied > 0` |
+| `obsivium:apply-triage-plan` | `Obsivium: Apply Triage Plan` (`manifest.json`: `"name": "Obsivium"`) | **فقط دسکتاپ**؛ اجرای امن `../_triage/triage_plan.json` (`version: 1`؛ فقط `move` / `move_link` / `defer`) با بررسی fail-closed `alwaysUpdateLinks !== true`، `source_sha256` بایت خام، `source_busy`، گارد مسیرهای محافظت‌شده (شامل `00 Home.md`، `10 Daily/`، `50 Library/PDF Extracts/`، `90 Attachments/`، `99 System/`، `.obsidian/`، `.stfolder/`، `.stversions/`، `.git/`، `.trash/` و ریشهٔ والت `""`)، اعتبارسنجی سخت‌گیرانهٔ فرانت‌متر (`TRIAGE_ALLOWED_TYPES`، enumهای بسته، تاریخ‌های دقیق، رد `U+064B–U+0654` در `related`) و رد `U+064B–U+0654` در نام یا پوشهٔ مقصد (`invalid_target_name` با حفظ `\u200C`)؛ ثبت `requested_target` هنگام بازنویسی با `safeTitle`، ادغام فرانت‌متر (حذف `#` آغازین `tags`، حفظ `date`/`date_shamsi` و بدنه/`# H1`)، گزارش UTF-8 بدون BOM در `../_triage/triage_report_<YYYYMMDD-HHMMSS>.json` (`-2`/`-3` در تعارض) و بایگانی به `triage_plan_applied_<YYYYMMDD-HHMMSS>.json` (`-2`/`-3` در تعارض) **فقط** در صورت `applied > 0` |
 | `ivium-dates:open-dual-daily` | `Open Today's Daily Note` | بازکردن/ساخت یادداشت روزانه در `10 Daily/` و افزودن `date_shamsi` به `aliases` (آیکون `calendar-days`) |
 | `ivium-dates:fill-dual-date` | `Fill Dual Dates in Active Note` | تنظیم `date_shamsi`؛ ساعت ISO داخل `date` حفظ می‌شود و `aliases` شمسی فقط برای روزانه‌ها افزوده می‌گردد |
 
@@ -266,7 +266,7 @@ related: []
 ### قواعد نام‌گذاری، لینک‌دهی و مسیرهای محافظت‌شده
 
 - **۷ مرحلهٔ پاک‌سازی نام فایل (`safeTitle`):** (۱) تبدیل `C#` به `C Sharp` (در حالی که `C++` سالم و بدون تغییر می‌ماند)؛ (۲) حذف `\u200E`/`\u200F` با **حفظ نیم‌فاصلهٔ فارسی (`\u200C`)**؛ (۳) جایگزینی `< > : " / \ | ? * # ^ [ ]` و کاراکترهای کنترلی با فاصله؛ (۴) ادغام فاصله‌ها و حذف نقطه/فاصله از ابتدا و انتها؛ (۵) رد رشتهٔ خالی یا صرفاً نیم‌فاصله؛ (۶) پیشوندگذاری `_` برای نام‌های رزروشدهٔ ویندوز (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9/¹²³`, `LPT1..9/¹²³`)؛ (۷) برش در مرز کدپوینت تا سقف **`180` بایت UTF-8** شامل `.md` و شمارندهٔ یکتاسازی (` 2`, ` 3`).
-- **قواعد لینک (`toVaultWikilink` و `resolveLinkFile`):** لینک‌های خودکار مسیر کامل در والت بدون `.md` هستند (`[[30 Areas/University/Courses/T4 - Algorithms]]`)؛ تنها استثنا فایل‌هایی است که `basename` خودشان به `.md` ختم شود (`note.md.md`) که در این حالت کل مسیر همراه با `.md.md` ثبت می‌شود (`[[40 Knowledge/note.md.md]]`) تا اشتباه گرفته نشود. لینک‌های نسبی صریح (`./` یا `../Courses/T4 - Algorithms`) نسبت به پوشهٔ فایل مبدأ و لینک‌های کوتاه نام‌تنها فقط در صورت یکتابودن نام فایل در کل والت حل می‌شوند.
+- **قواعد لینک (`toVaultWikilink` و `resolveLinkFile`):** تنظیمات پیش‌فرض والت `"useMarkdownLinks": false` است (`[[Wikilinks]]` استاندارد)، اما `obsivium/main.js` برای خواندن/تطبیق لینک‌ها (در `related` و ارجاع صفحهٔ PDF) از تجزیهٔ لینک Markdown (`[label](path)`) نیز به‌عنوان fallback پشتیبانی می‌کند (با نادیده‌گرفتن schemeهای خارجی و لنگرهای خالی). لینک‌های خودکار مسیر کامل در والت بدون `.md` هستند (`[[30 Areas/University/Courses/T4 - Algorithms]]`)؛ تنها استثنا فایل‌هایی است که `basename` خودشان به `.md` ختم شود (`note.md.md`) که در این حالت کل مسیر همراه با `.md.md` ثبت می‌شود (`[[40 Knowledge/note.md.md]]`) تا اشتباه گرفته نشود. لینک‌های نسبی صریح (`./` یا `../Courses/T4 - Algorithms`) نسبت به پوشهٔ فایل مبدأ و لینک‌های کوتاه نام‌تنها فقط در صورت یکتابودن نام فایل در کل والت حل می‌شوند.
 - **مسیرها و `type`های محافظت‌شده:** `00 Home.md`، `99 System/`، `10 Daily/`، `50 Library/PDF Extracts/` و انواع `daily`، `pdf-extract`، `hub` و `guide` با `Expand Note` تغییر نمی‌کنند و داشبوردها خودکار در نمای خواندن باز می‌شوند.
 
 ### جدول عیب‌یابی فوری خطاهای پلاگین‌ها (`Notice` / `throw`)
@@ -276,7 +276,7 @@ related: []
 | `Please enter a valid note title.` | عنوان ورودی خالی است یا فقط کاراکتر ممنوع/نیم‌فاصله دارد | عنوان معنادار با حداقل یک حرف یا عدد وارد کنید |
 | `Open a Markdown note first.` | فایل فعالی باز نیست یا پسوند `.md` ندارد | یک یادداشت Markdown باز کنید |
 | `Home, daily, extracted PDF, and system files cannot be expanded.` / `Notes of type "<type>" cannot be expanded.` | اجرای `Expand Note` روی فایل یا `type` محافظت‌شده (`daily`, `pdf-extract`, `hub`, `guide`) | فقط یادداشت‌های `00 Inbox/` یا یادداشت‌های عادی را ارتقا دهید |
-| `Unknown note type "<rawType>".` / `Unknown entity kind: <kind>` | مقدار `type` خارج از ۹ نوع مجاز است | مقدار `type` را اصلاح یا پاک کنید تا منوی انتخاب باز شود |
+| `Unknown note type "<rawType>".` / `Note has an unsupported type.` / `Unknown entity kind: <kind>` | مقدار `type` غیررشته‌ای یا خارج از ۹ نوع مجاز است | مقدار `type` را اصلاح یا پاک کنید تا منوی انتخاب باز شود |
 | `This note is already being expanded.` | اجرای تکراری هم‌زمان `Expand Note` روی یک فایل | تا پایان عملیات فعلی صبر کنید |
 | `Note frontmatter YAML is invalid or unclosed.` / `Note frontmatter YAML is invalid.` / `Note frontmatter YAML must be a key-value mapping.` / `Note frontmatter is invalid.` | بلوک `---` بالای یادداشت بسته نشده یا ساختار YAML خراب است | در حالت Source بلوک `---` بالا را اصلاح کنید |
 | `Could not read "<path>" reliably: <reason>` / `Could not parse frontmatter in "<path>": <reason>` | خطای خواندن فایل یا YAML خراب در خواندن سخت‌گیرانه | قفل همگام‌سازی و صحت YAML را بررسی کنید |
@@ -288,15 +288,22 @@ related: []
 | `Session contains multiple distinct valid course links; keep only one course link before expanding.` | فیلد `course` جلسه بیش از یک لینک درس معتبر دارد | فقط یک لینک درس در `course` نگه دارید |
 | `Selected course is invalid.` / `Course not found: <path>` / `Note is no longer a course: <path>` | درس انتخاب‌شده جابه‌جا شده یا `type` آن تغییر یافته است | یادداشت درس را بررسی و فرمان را تکرار کنید |
 | `Note was moved or became protected concurrently; please run Expand Note again.` (و خطاهای هم‌زمانی `type`/`course`/`date`/`session_no`) | همگام‌سازی یا ویرایش دیگری هم‌زمان فایل را تغییر داده است | پس از پایان همگام‌سازی دوباره اجرا کنید |
+| `Expanded and moved to <finalPath>.` / `Note expanded with missing template sections.` / `Note expanded (already up to date).` | پیام‌های موفقیت `Expand Note` (انتقال، افزودن بخش‌های قالب، یا به‌روزبودن قبلی یادداشت) | نیاز به اقدام خاصی نیست |
 | `Expanded note updated, but moving file to <finalPath> failed: <reason>` (یا `restored original note content` / `kept modified content because the note changed concurrently` / `rollback also failed`) | فراخوانی `renameFile()` برای انتقال فایل به پوشهٔ مقصد با خطا مواجه شده است | قفل فایل را آزاد کنید؛ بازگردانی متن اولیه در یادداشت‌های بدون `type` قبلی **مشروط** است (فقط اگر مسیر اصلی و متن بسط‌داده‌شده تغییری نکرده باشند انجام می‌شود و می‌تواند نادیده گرفته شود یا خطا دهد — همیشه متن `Notice` را بررسی کنید) |
 | `No recent work note is recorded yet; open a note first.` / `Could not save last note location.` / `Note saved: <path>` | هنوز یادداشت کاری باز نشده، ذخیره در `localStorage` ناموفق بوده یا برگه باز نشده است | یک یادداشت کاری خارج از اینباکس باز کنید |
 | `Right sidebar is unavailable; open Properties manually.` / `Enable the core Properties view plugin in Obsidian settings.` | پنل Properties یا سایدبار راست در دسترس نیست | افزونهٔ هسته‌ای Properties را در تنظیمات روشن کنید |
 | `PDF extraction is only supported on Obsidian Desktop.` / `Only PDF files can be extracted.` / `No PDF files found in this vault.` / `Vault disk path is unavailable.` | اجرا روی موبایل، فایل غیرPDF، نبود PDF در والت یا نبود مسیر دیسک | فقط روی دسکتاپ و با فایل‌های `.pdf` محلی اجرا کنید |
 | `Extractor script scripts/pdf_to_md.py was not found in the repository root.` / `Python (python or py) was not found; install Python first.` | نبود `scripts/pdf_to_md.py` در والد والت یا نبود پایتون | پوشهٔ `scripts/` را کنار والت بگذارید و Python 3 را در `PATH` نصب کنید |
-| `PDF extraction for "<name>" is already in progress.` / `PDF extraction failed for "<name>": <reason>` | اجرای تکراری هم‌زمان روی یک PDF یا خطای اسکریپت پایتون | تا پایان کار صبر کنید یا خروجی خطای پایتون را بررسی نمایید |
-| `Enable "Automatically update internal links" (alwaysUpdateLinks) before applying a triage plan.` / `A triage plan is already being applied.` | خاموش‌بودن `alwaysUpdateLinks` یا اجرای هم‌زمان فرمان `Apply Triage Plan` | گزینهٔ `Automatically update internal links` را فعال کنید و تا پایان اجرای فعلی صبر نمایید |
-| `Triage plan not found at ../_triage/triage_plan.json.` / `Invalid JSON in ../_triage/triage_plan.json.` / `Unsupported triage plan version; expected version 1.` / `Triage plan contains no operations.` | نبود فایل برنامه، خطای JSON (BOM اختیاری پشتیبانی می‌شود)، نسخهٔ نامعتبر یا لیست خالی عملیات | فایل `../_triage/triage_plan.json` را با `version: 1` و `operations` غیرخالی اصلاح کنید؛ در این خطاها فایل بایگانی نمی‌شود |
-| `sha256_mismatch` / `invalid_target_name` / `missing_target_folder` / `target_exists` / `failed_after_frontmatter` (در `triage_report_*.json`) | تغییر بایت‌های خام فایل مبدأ (CRLF-safe)، وجود اعراب یا همزهٔ ترکیبی عربی/فارسی (`U+064B` تا `U+0654`، مانند `U+0654` و `U+064E`) در نام فایل مقصد (در حالی که نیم‌فاصلهٔ فارسی `\u200C` مجاز است و `safeTitle` آن‌ها را بی‌سروصدا حذف نمی‌کند تا لینک‌های `related` نشکنند)، نبود پوشهٔ مقصد (ساخت خودکار مجاز نیست)، تعارض نام بدون حساسیت به بزرگی/کوچکی حروف، یا خطای `renameFile` پس از ادغام فرانت‌متر | گزارش `../_triage/triage_report_<YYYYMMDD-HHMMSS>.json` را بررسی کنید و در صورت `invalid_target_name`، اعراب/همزهٔ ترکیبی را در برنامه اصلاح کنید؛ در صورت `applied === 0` فایل `triage_plan.json` سر جای خود باقی می‌ماند |
+| `PDF extraction for "<name>" is already in progress.` / `Starting PDF extraction: <name>...` / `Extracting <name>: page <X> of <Y>...` / `PDF extraction completed for "<name>": <path>` (یا بدون مسیر خروجی) / `PDF extraction failed for "<name>": <reason>` | پیام‌های وضعیت پیشرفت، تکمیل، تداخل هم‌زمان یا خطای اسکریپت پایتون | تا پایان کار صبر کنید یا خروجی خطای پایتون را بررسی نمایید |
+| `Applying triage plans is only supported on Obsidian Desktop.` / `Enable "Automatically update internal links" (alwaysUpdateLinks) before applying a triage plan.` / `A triage plan is already being applied.` | اجرا روی موبایل، خاموش/نامشخص‌بودن `alwaysUpdateLinks` (`alwaysUpdateLinks !== true`) یا اجرای هم‌زمان فرمان `Obsivium: Apply Triage Plan` (`manifest.json`: `"name": "Obsivium"`) | روی دسکتاپ اجرا کنید، گزینهٔ `Automatically update internal links` را فعال نمایید و تا پایان اجرای فعلی صبر کنید |
+| `Triage plan not found at ../_triage/triage_plan.json.` / `Could not read triage plan: <reason>` / `Invalid JSON in ../_triage/triage_plan.json.` / `Unsupported triage plan version; expected version 1.` / `Triage plan contains no operations.` / `Vault binary reader (readBinary) is unavailable.` | نبود یا خطای خواندن فایل برنامه، خطای JSON (BOM اختیاری پشتیبانی می‌شود)، نسخهٔ نامعتبر، لیست خالی عملیات یا نبود `readBinary` | فایل `../_triage/triage_plan.json` را با `version: 1` و `operations` غیرخالی اصلاح کنید؛ در این خطاها گزارشی ساخته و فایل بایگانی نمی‌شود |
+| `Applied triage operations, but archiving triage_plan.json failed: <reason>` / `Failed to write triage report: <reason>` / `Could not find a unique triage output filename.` / `Applied: <N> \| Skipped: <N> \| Failed: <N>` | پیام پایان اجرا، خطای بایگانی یا نوشتن گزارش (`-2`/`-3` روی تعارض؛ گزارش با `wx` تا ۱۰۰ تلاش) | اگر بایگانی یا نوشتن گزارش شکست خورد دسترسی پوشهٔ `../_triage/` را بررسی کنید |
+| `status: "applied"` — `reason`: `ok` / `deferred` | عملیات با موفقیت منتقل/لینک شد یا در `00 Inbox/` به حالت `triage_status: deferred` درآمد | در `applied > 0` فایل برنامه با پسوند `-2`/`-3` در صورت تعارض به `triage_plan_applied_<YYYYMMDD-HHMMSS>.json` بایگانی می‌شود |
+| `status: "skipped"` — `reason`: `invalid_operation` / `unsupported_action` / `invalid_path` / `path_traversal` / `not_markdown` / `protected_path` / `source_outside_inbox` / `source_not_found` / `source_busy` / `target_inside_inbox` / `invalid_target_name` / `missing_target_folder` / `target_exists` / `invalid_sha256` / `sha256_mismatch` / `invalid_frontmatter` | فهرست کامل کدهای `reason` در رد عملیات: `protected_path` شامل `00 Home.md`، `10 Daily/`، `50 Library/PDF Extracts/`، `90 Attachments/`، `99 System/`، `.obsidian/`، `.stfolder/`، `.stversions/`، `.git/`، `.trash/` و ریشهٔ والت (`""`)؛ `source_busy` گارد `expandingFiles`؛ `invalid_target_name` نام خالی/صرفاً ZWNJ یا اعراب/همزهٔ ترکیبی `U+064B–U+0654` در **نام یا پوشهٔ مقصد**؛ `sha256_mismatch` تغییر بایت خام یا `mtime`/مسیر؛ `invalid_frontmatter` پچ غیرشیء، مقدار نامعتبر `type`/`status`/`source_type`/`date`/`date_shamsi` یا وجود `U+064B–U+0654` در `related`. (هنگام بازنویسی نام توسط `safeTitle` فیلد `requested_target` ثبت می‌شود.) | گزارش `../_triage/triage_report_<YYYYMMDD-HHMMSS>.json` را بررسی کنید؛ موارد مربوطه را اصلاح و در صورت `applied === 0` برنامه را دوباره اجرا کنید |
+| `status: "failed"` — `reason`: `read_binary_failed: <reason>` یا خطای فرانت‌متر پیش از انتقال | خطای خواندن باینری یا ادغام فرانت‌متر قبل از تغییر نام | قفل فایل یا خطای YAML مبدأ را برطرف کنید (جزو `summary.failed` شمارش می‌شود) |
+| `status: "failed_after_frontmatter"` (مقدار `status` جدا از `reason`) — `reason`: پیام خطای `renameFile` / `verify_target_missing` / `verify_source_still_exists` / `verify_source_missing` | ادغام فرانت‌متر انجام شده اما انتقال یا راستی‌آزمایی پس از انتقال شکست خورده است (جزو `summary.failed` همراه با `failed` شمارش می‌شود) | آن یادداشت را دستی در مبدأ و مقصد بررسی کنید |
+| `Both Gregorian and Jalali dates are set in note properties.` (`ivium-dates`) | پیام موفقیت `Fill Dual Dates in Active Note` | تاریخ‌های میلادی و شمسی در ویژگی‌ها ثبت شده‌اند |
+| `Daily notes path setting must be a string.` / `Daily notes path must be a valid relative path inside the vault.` / `Could not read Daily notes configuration.` / `Daily notes configuration is invalid.` / `Daily folder path points to a file instead of a directory.` / `Daily note target path is not a file.` (`ivium-dates` — با پیشوند `OBSIVIUM: `) | تنظیمات `daily-notes.json` خراب است یا مسیر پوشه/فایل روزانه نامعتبر است | تنظیمات `daily-notes.json` و ساختار پوشهٔ `10 Daily/` را اصلاح کنید |
 | `Frontmatter date does not match the daily note filename.` (`ivium-dates`) | تاریخ `date` یادداشت روزانه با نام فایل `YYYY-MM-DD.md` متفاوت است | یکی از دو تاریخ را با دیگری هم‌تراز کنید |
 | `Existing date_shamsi differs from date; keeping existing value untouched.` (`ivium-dates`) | در `Open Today's Daily Note` مقدار دستی `date_shamsi` با `date` نمی‌خواند | برای بازنویسی عمدی، `Fill Dual Dates in Active Note` را بزنید |
 | `Date changed concurrently; please run again.` (`ivium-dates`) | تاریخ یادداشت حین پردازش تغییر کرده است | دستور را مجدداً اجرا کنید |
@@ -338,7 +345,7 @@ pip install -r .\scripts\requirements.txt
 | :--- | :--- | :--- |
 | `input_path` | `obsivium/90 Attachments/PDFs/` | مسیر یک PDF یا پوشهٔ PDFها (پوشه‌های `.git`, `.obsidian`, `.stfolder`, `.stversions`, `.trash` حذف می‌شوند) |
 | `-o`, `--output-dir` | `obsivium/50 Library/PDF Extracts/` | پوشهٔ خروجی فایل‌های `.md` |
-| `-m`, `--model` | `None` (`PDF_API_MODEL` > `GEMINI_MODEL` > پیش‌فرض هاست) | شناسهٔ مدل جایگزین |
+| `-m`, `--model` | `None` (`PDF_API_MODEL` > `GEMINI_MODEL` فقط برای `gemini` > پیش‌فرض هاست) | شناسهٔ مدل جایگزین (`GEMINI_MODEL` در حالت `openai` ایزوله است و خوانده نمی‌شود) |
 | `--provider` | `auto` | اولویت تشخیص: `--provider` ← `PDF_API_PROVIDER` ← `auto` (در `auto`: وجود `--base-url` / `PDF_API_BASE_URL` / `OPENAI_BASE_URL` حالت `openai` را می‌گزیند، وگرنه `gemini`) |
 | `--base-url` | `None` | آدرس پایه؛ در `auto` حالت `openai` را انتخاب می‌کند — برای پراکسی بومی Gemini همراه با `--provider gemini` یا با `GEMINI_BASE_URL` استفاده شود |
 | `--timeout` | `180` (`180.0` ثانیه) | مهلت HTTP برای دروازه‌های OpenAI-compatible (باید بزرگ‌تر از `0` باشد) |
@@ -359,7 +366,7 @@ python .\scripts\pdf_to_md.py "obsivium\90 Attachments\PDFs\lecture-01.pdf" --fo
 ```
 
 **مکانیسم‌های ایمنی و جدول خطاهای کلیدی `scripts/pdf_to_md.py`:**
-اسکریپت با `source_sha256` تغییر PDF، با `source_path_sha256` تفکیک PDFهای هم‌نام بیرون والت و با `_SameOriginAuthRedirectHandler` مسدودکردن ریدایرکت بین‌دامنه‌ای کلید API را کنترل می‌کند؛ برای ذخیره‌سازی نیز فایل‌های موجود را به‌صورت اتمیک (`.ocr-*.tmp` + `os.replace()`) به‌روزرسانی و فایل‌های جدید را به‌صورت اتمیک از طریق hard link (`os.link`) منتشر می‌کند، و اگر فایل‌سیستم از hard link پشتیبانی نکند به‌جای انتشار اتمیک از ساخت مستقیمِ انحصاریِ بدون بازنویسی (`O_CREAT | O_EXCL`) استفاده می‌نماید:
+اسکریپت با `source_sha256` تغییر PDF، با `source_path_sha256` تفکیک PDFهای هم‌نام بیرون والت، با ایزوله‌سازی `GEMINI_MODEL` (فقط برای ارائه‌دهندهٔ `gemini`)، با رد آدرس‌های غیرامن `http://` غیرloopback (فقط `https://` یا loopback دقیق `localhost`/`127.0.0.1`/`::1` مجاز است) و با `_SameOriginAuthRedirectHandler` روی **لایهٔ HTTP سازگار با OpenAI (`urllib`)** — نه SDK بومی `google-genai` — مسدودکردن ریدایرکت بین‌دامنه‌ای کلید API را کنترل می‌کند؛ برای ذخیره‌سازی نیز فایل‌های موجود را به‌صورت اتمیک (`.ocr-*.tmp` + `os.replace()`) به‌روزرسانی و فایل‌های جدید را به‌صورت اتمیک از طریق hard link (`os.link`) منتشر می‌کند، و اگر فایل‌سیستم از hard link پشتیبانی نکند به‌جای انتشار اتمیک از ساخت مستقیمِ انحصاریِ بدون بازنویسی (`O_CREAT | O_EXCL` با مجوز `0o600` روی POSIX) استفاده می‌نماید:
 
 | خطای اسکریپت | علت | راه‌حل |
 | :--- | :--- | :--- |
@@ -382,19 +389,17 @@ python .\scripts\pdf_to_md.py "obsivium\90 Attachments\PDFs\lecture-01.pdf" --fo
 **الگوهای دقیق `obsivium/.stignore` (عیناً و بدون تغییر الگوها در Ignore Patterns ویندوز و Syncthing-Fork اندروید کپی کنید):**
 
 ```text
-/.obsidian/workspace*.json
+(?d)/.obsidian/workspace*.json
 /.obsidian/community-plugins.json
 /.obsidian/plugins/obsivium/data.json
-/.obsidian/plugins/smart-connections/data.json
-/.obsidian/plugins/omnisearch/*.data
-/.obsidian/plugins/omnisearch/cache/
+(?d)/.obsidian/plugins/omnisearch/*.data
+(?d)/.obsidian/plugins/omnisearch/cache/
 /.obsidian/plugins/text-extractor/data.json
-/.smart-env/
-/.smart-connections/
-.trash
+(?d).trash
 .env
 .env.*
-*.tmp
+(?d)*.tmp
+(?d).trashed-*
 (?d).DS_Store
 (?d)Thumbs.db
 (?d)desktop.ini
@@ -402,9 +407,9 @@ python .\scripts\pdf_to_md.py "obsivium\90 Attachments\PDFs\lecture-01.pdf" --fo
 
 | الگو در `.stignore` | نقش حفاظتی | نکتهٔ موبایل و دسکتاپ |
 | :--- | :--- | :--- |
-| `/.obsidian/workspace*.json` و `/.obsidian/community-plugins.json` | جلوگیری از تداخل تب‌های باز و وضعیت فعال پلاگین‌ها | در اندروید `OBSIVIUM Quick Capture` و `OBSIVIUM Dates` را روشن کنید |
-| `/.obsidian/plugins/obsivium/data.json`، `/.obsidian/plugins/smart-connections/data.json`، `/.obsidian/plugins/omnisearch/*.data`، `/.obsidian/plugins/omnisearch/cache/`، `/.obsidian/plugins/text-extractor/data.json`، `/.smart-env/`، `/.smart-connections/` | داده‌ها و کش سنگین جست‌وجوی هر دستگاه | ایندکس‌ها به‌طور محلی در هر دستگاه ساخته می‌شوند |
-| `.trash`، `.env`، `.env.*`، `*.tmp` | حذف اسرار، زباله و فایل‌های موقت `.ocr-*.tmp` | فایل `.env` بیرون والت می‌ماند و فایل‌های موقت سینک نمی‌شوند |
+| `(?d)/.obsidian/workspace*.json` و `/.obsidian/community-plugins.json` | جلوگیری از تداخل تب‌های باز و وضعیت فعال پلاگین‌ها بین دسکتاپ و موبایل | در اندروید `Obsivium` و `OBSIVIUM Dates` را روشن کنید |
+| `/.obsidian/plugins/obsivium/data.json`، `(?d)/.obsidian/plugins/omnisearch/*.data`، `(?d)/.obsidian/plugins/omnisearch/cache/`، `/.obsidian/plugins/text-extractor/data.json` | داده‌ها و کش سنگین جست‌وجوی هر دستگاه | ایندکس‌ها به‌طور محلی در هر دستگاه ساخته می‌شوند |
+| `(?d).trash`، `.env`، `.env.*`، `(?d)*.tmp`، `(?d).trashed-*` | حذف اسرار، زباله، فایل‌های موقت `.ocr-*.tmp` و فایل‌های حذف‌شدهٔ اندروید | فایل `.env` بیرون والت می‌ماند و فایل‌های موقت سینک نمی‌شوند |
 | `(?d).DS_Store`، `(?d)Thumbs.db`، `(?d)desktop.ini` | متادیتای سیستم‌عامل | پیشوند `(?d)` اجازهٔ پاک‌سازی خودکار پوشهٔ خالی را می‌دهد |
 
 > [!CAUTION]

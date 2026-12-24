@@ -2222,6 +2222,236 @@ class PdfToMdTests(unittest.TestCase):
         self.assertEqual(len(c_503.upload_calls), 1)
         self.assertIn("Failed to delete remote Gemini file", err_503)
 
+    def test_resolve_model_isolates_gemini_model_by_provider(self) -> None:
+        env_gemini_only = {"GEMINI_MODEL": "gemini-only-model"}
+        empty_args = pdf_to_md.parse_args([])
+
+        self.assertEqual(
+            pdf_to_md.resolve_model(
+                empty_args,
+                target_url="https://openrouter.ai/api/v1/chat/completions",
+                env=env_gemini_only,
+                provider="openai",
+            ),
+            pdf_to_md.DEFAULT_OPENROUTER_MODEL,
+        )
+        self.assertEqual(
+            pdf_to_md.resolve_model(
+                empty_args,
+                target_url="https://api.openai.com/v1/chat/completions",
+                env=env_gemini_only,
+                provider="openai",
+            ),
+            pdf_to_md.DEFAULT_MODEL,
+        )
+        self.assertEqual(
+            pdf_to_md.resolve_model(
+                empty_args,
+                target_url="https://openrouter.ai/api/v1/chat/completions",
+                env={"OPENAI_BASE_URL": "https://openrouter.ai/api/v1", "GEMINI_MODEL": "gemini-only-model"},
+            ),
+            pdf_to_md.DEFAULT_OPENROUTER_MODEL,
+        )
+        self.assertEqual(
+            pdf_to_md.resolve_model(
+                empty_args,
+                target_url="https://openrouter.ai/api/v1/chat/completions",
+                env={"PDF_API_MODEL": "explicit-openai-model", "GEMINI_MODEL": "gemini-only-model"},
+                provider="openai",
+            ),
+            "explicit-openai-model",
+        )
+        self.assertEqual(
+            pdf_to_md.resolve_model(empty_args, env=env_gemini_only, provider="gemini"),
+            "gemini-only-model",
+        )
+        self.assertEqual(
+            pdf_to_md.resolve_model(empty_args, env=env_gemini_only),
+            "gemini-only-model",
+        )
+
+    def test_endpoint_urls_reject_non_loopback_http_and_query_or_fragment(self) -> None:
+        non_loopback = (
+            "http://api.openai.com/v1",
+            "http://openrouter.ai/api/v1",
+            "http://example.com/v1",
+            "http://localhost.evil.com/v1",
+            "http://127.0.0.1.evil.com/v1",
+        )
+        for bad_url in non_loopback:
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaises(ValueError):
+                    pdf_to_md.normalize_openai_chat_url(bad_url)
+                with self.assertRaises(ValueError):
+                    pdf_to_md.resolve_gemini_base_url(
+                        pdf_to_md.parse_args(["--provider", "gemini", "--base-url", bad_url]),
+                        env={},
+                    )
+                with self.assertRaises(ValueError):
+                    pdf_to_md.resolve_gemini_base_url(
+                        pdf_to_md.parse_args([]),
+                        env={"GEMINI_BASE_URL": bad_url},
+                    )
+
+        loopback_cases = (
+            ("http://127.0.0.1:8080/v1", "http://127.0.0.1:8080/v1/chat/completions"),
+            ("http://localhost:8080/v1/", "http://localhost:8080/v1/chat/completions"),
+            ("http://[::1]:8080/v1", "http://[::1]:8080/v1/chat/completions"),
+        )
+        for raw_url, expected in loopback_cases:
+            with self.subTest(loopback_url=raw_url):
+                self.assertEqual(pdf_to_md.normalize_openai_chat_url(raw_url), expected)
+                self.assertEqual(
+                    pdf_to_md.resolve_gemini_base_url(
+                        pdf_to_md.parse_args(["--provider", "gemini", "--base-url", raw_url]),
+                        env={},
+                    ),
+                    raw_url,
+                )
+
+        for bad_qf in (
+            "https://proxy.example.ir/v1?foo=bar",
+            "https://proxy.example.ir/v1/chat/completions?foo=bar",
+            "https://proxy.example.ir/v1#frag",
+            "https://proxy.example.ir/v1/?foo=bar#frag",
+        ):
+            with self.subTest(bad_qf=bad_qf):
+                with self.assertRaises(ValueError):
+                    pdf_to_md.normalize_openai_chat_url(bad_qf)
+
+        normalize_cases = (
+            ("https://proxy.example.ir/v1", "https://proxy.example.ir/v1/chat/completions"),
+            ("https://proxy.example.ir/v1/", "https://proxy.example.ir/v1/chat/completions"),
+            (
+                "https://proxy.example.ir/v1/chat/completions/",
+                "https://proxy.example.ir/v1/chat/completions",
+            ),
+            ("https://proxy.example.ir", "https://proxy.example.ir/chat/completions"),
+            ("https://proxy.example.ir/", "https://proxy.example.ir/chat/completions"),
+        )
+        for raw_url, expected in normalize_cases:
+            with self.subTest(normalize_url=raw_url):
+                self.assertEqual(pdf_to_md.normalize_openai_chat_url(raw_url), expected)
+
+        pdf_path = self.attachments / "insecure-endpoint.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4\n")
+        for argv in (
+            [str(pdf_path), "--provider", "gemini", "--base-url", "http://example.com/v1"],
+            [str(pdf_path), "--provider", "openai", "--base-url", "http://api.openai.com/v1"],
+        ):
+            with self.subTest(argv=argv):
+                code, _out, err = self._run_main(argv, env={"GEMINI_API_KEY": "k", "OPENAI_API_KEY": "k"})
+                self.assertNotEqual(code, 0)
+                self.assertEqual(len([l for l in err.splitlines() if l.strip()]), 1)
+                self.assertIn("http://", err)
+
+    def test_discover_pdfs_ignores_only_nested_ignored_dirs(self) -> None:
+        target = self.root / ".trash" / "docs"
+        keep_top = target / "keep.pdf"
+        keep_sub = target / "sub" / "nested.pdf"
+        skip_trash = target / ".trash" / "skip1.pdf"
+        skip_obsidian = target / ".obsidian" / "skip2.pdf"
+        for pdf in (keep_top, keep_sub, skip_trash, skip_obsidian):
+            pdf.parent.mkdir(parents=True, exist_ok=True)
+            pdf.write_bytes(b"%PDF-1.4\n")
+
+        self.assertEqual(pdf_to_md.discover_pdfs(target), sorted([keep_top, keep_sub]))
+        self.assertEqual(pdf_to_md.discover_pdfs(keep_top), [keep_top])
+        self.assertEqual(pdf_to_md.discover_pdfs(skip_trash), [skip_trash])
+
+    def test_load_dotenv_comments_empty_env_and_repo_root_scope(self) -> None:
+        (self.root / ".env").write_text(
+            "\n".join(
+                [
+                    "PLAIN=value # inline comment",
+                    "TABBED=tabval\t# tab comment",
+                    "NO_SPACE=foo#bar",
+                    'DOUBLE_Q="keep # inside"',
+                    "SINGLE_Q='also # inside' # trailing comment",
+                    "EMPTY_COMMENT= # comment only",
+                    "KEEP_EMPTY=should-not-overwrite",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        other_cwd = self.root / "unrelated-cwd"
+        other_cwd.mkdir(parents=True, exist_ok=True)
+        (other_cwd / ".env").write_text("CWD_ONLY=leaked\n", encoding="utf-8")
+
+        with mock.patch.dict(os.environ, {"KEEP_EMPTY": ""}, clear=True):
+            with mock.patch.object(Path, "cwd", return_value=other_cwd):
+                pdf_to_md.load_dotenv_if_present()
+            self.assertEqual(os.environ["PLAIN"], "value")
+            self.assertEqual(os.environ["TABBED"], "tabval")
+            self.assertEqual(os.environ["NO_SPACE"], "foo#bar")
+            self.assertEqual(os.environ["DOUBLE_Q"], "keep # inside")
+            self.assertEqual(os.environ["SINGLE_Q"], "also # inside")
+            self.assertEqual(os.environ["EMPTY_COMMENT"], "")
+            self.assertEqual(os.environ["KEEP_EMPTY"], "")
+            self.assertNotIn("CWD_ONLY", os.environ)
+
+    def test_validate_flow_mapping_valid_and_malformed(self) -> None:
+        valid_cases = (
+            "{}",
+            "{ }",
+            "{a: 1}",
+            '{a: 1, b: "x:y", c: [1, 2], d: {nested: \'v,w\'}}',
+            "{a: 1,}",
+        )
+        for valid in valid_cases:
+            with self.subTest(valid=valid):
+                pdf_to_md._validate_flow_mapping(valid)
+
+        malformed_cases = (
+            "[]",
+            "{a: 1",
+            "{invalid}",
+            "{: 1}",
+            "{a: 1, , b: 2}",
+            '{a: "unclosed}',
+            "{a: [1}}",
+            "{a: [1}",
+        )
+        for malformed in malformed_cases:
+            with self.subTest(malformed=malformed):
+                with self.assertRaises(pdf_to_md.InvalidFrontmatterError):
+                    pdf_to_md._validate_flow_mapping(malformed)
+
+    def test_existing_extract_with_missing_or_empty_status_requires_force(self) -> None:
+        for case_name, status_line in (("missing", ""), ("empty", 'status: ""\n')):
+            with self.subTest(case=case_name):
+                pdf_path = self.attachments / f"status-{case_name}.pdf"
+                pdf_path.write_bytes(f"%PDF-1.4\n{case_name}".encode("utf-8"))
+                dest = self.output_dir / f"status-{case_name}.md"
+                original = (
+                    "---\n"
+                    "type: pdf-extract\n"
+                    f'source_pdf: "[[90 Attachments/PDFs/status-{case_name}.pdf]]"\n'
+                    f'source_sha256: "{pdf_to_md.compute_file_sha256(pdf_path)}"\n'
+                    "total_pages: 1\n"
+                    "extracted_pages: 1\n"
+                    f"{status_line}"
+                    "related: []\n"
+                    "---\n\n# Existing\n"
+                )
+                dest.write_text(original, encoding="utf-8", newline="\n")
+                mods = _install_fake_modules(
+                    {pdf_path.name: 1},
+                    fake_client=_RecordingClient(lambda **_kw: "[[PAGE:1]]\nShould not run"),
+                )
+                code, out, err = self._run_main(
+                    [str(pdf_path)],
+                    env={"GEMINI_API_KEY": "test-key"},
+                    modules=mods,
+                )
+                self.assertNotEqual(code, 0)
+                self.assertNotIn("OUTPUT:", out)
+                self.assertEqual(len([l for l in err.splitlines() if l.strip()]), 1)
+                self.assertIn("status", err.lower())
+                self.assertIn("--force", err)
+                self.assertEqual(dest.read_text(encoding="utf-8"), original)
+
 
 if __name__ == "__main__":
     unittest.main()

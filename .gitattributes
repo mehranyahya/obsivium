@@ -1,5 +1,24 @@
-* -text
+*.base text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.cjs text eol=lf
+*.css text eol=lf
+*.ps1 text eol=lf
+*.txt text eol=lf
+.stignore text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+.gitkeep text eol=lf
 *.bat text eol=crlf
+
+*.woff2 binary
+*.ttf binary
+*.png binary
+*.jpg binary
+*.pdf binary
+*.zip binary
 
 obsivium/.obsidian/plugins/obsivium/*.js linguist-detectable=true linguist-vendored=false
 obsivium/.obsidian/plugins/ivium-dates/*.js linguist-detectable=true linguist-vendored=false

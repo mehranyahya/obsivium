@@ -36,7 +36,7 @@ function Add-VaultDirectory {
 
     foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
         if (
-            $item.Name -in '.stversions', '.smart-env', '.trash', '.env' -or
+            $item.Name -in '.stversions', '.smart-env', '.smart-connections', '.trash', '.env' -or
             $item.Name -like '.stfolder*' -or
             $item.Name -like '.env.*' -or
             (-not $item.PSIsContainer -and $item.Name -like '*.tmp')
@@ -59,8 +59,7 @@ function Add-VaultDirectory {
 
 $null = [System.IO.Directory]::CreateDirectory($destination)
 $timestamp = (Get-Date).ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture)
-$zipName = "OBSIVIUM-backup-$timestamp.zip"
-$zipPath = Join-Path $destination $zipName
+$baseName = "OBSIVIUM-backup-$timestamp"
 $tempZip = Join-Path $destination ('.' + [guid]::NewGuid().ToString('N') + '.partial')
 $tempChecksum = "$tempZip.sha256"
 
@@ -73,6 +72,25 @@ try {
     }
 
     $hash = (Get-FileHash -LiteralPath $tempZip -Algorithm SHA256).Hash
+    $zipName = "$baseName.zip"
+    $zipPath = Join-Path $destination $zipName
+    if ((Test-Path -LiteralPath $zipPath) -or (Test-Path -LiteralPath "$zipPath.sha256")) {
+        $resolved = $false
+        for ($suffix = 2; $suffix -le 100; $suffix++) {
+            $candidateName = "$baseName-$suffix.zip"
+            $candidatePath = Join-Path $destination $candidateName
+            if (-not (Test-Path -LiteralPath $candidatePath) -and -not (Test-Path -LiteralPath "$candidatePath.sha256")) {
+                $zipName = $candidateName
+                $zipPath = $candidatePath
+                $resolved = $true
+                break
+            }
+        }
+        if (-not $resolved) {
+            throw "Backup destination collision limit reached for timestamp $timestamp in $destination"
+        }
+    }
+
     [System.IO.File]::WriteAllText($tempChecksum, "$hash  $zipName`n", [System.Text.Encoding]::ASCII)
     [System.IO.File]::Move($tempZip, $zipPath)
     try {

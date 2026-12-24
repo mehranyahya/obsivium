@@ -33,11 +33,11 @@ views:
         - note.status == "active"
     order:
       - file.name
-      - status
-      - date
+      - note.status
+      - note.date
       - formula.related_links
     sort:
-      - property: date
+      - property: note.date
         direction: DESC
       - property: file.name
         direction: ASC
@@ -52,8 +52,8 @@ views:
         - note.status == "active"
     order:
       - file.name
-      - status
-      - date
+      - note.status
+      - note.date
     sort:
       - property: file.name
         direction: ASC
@@ -67,9 +67,9 @@ views:
         - note.type != "pdf-extract"
     order:
       - file.name
-      - type
-      - date
-      - url
+      - note.type
+      - note.date
+      - note.url
     sort:
       - property: file.mtime
         direction: DESC

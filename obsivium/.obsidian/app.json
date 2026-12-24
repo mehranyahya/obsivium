@@ -3,7 +3,7 @@
   "newFileFolderPath": "00 Inbox",
   "attachmentFolderPath": "90 Attachments",
   "newLinkFormat": "shortest",
-  "useMarkdownLinks": true,
+  "useMarkdownLinks": false,
   "alwaysUpdateLinks": true,
   "rightToLeft": false,
   "showUnsupportedFiles": true,

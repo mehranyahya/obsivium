@@ -40,12 +40,24 @@ const READING_SKIP_SELECTOR =
   '.bases-view, .bases-table, .metadata-container, .ivium-capture-buttons, pre, code, .math, mjx-container, .callout-title, table';
 const MAX_LIST_TAIL_SCAN = 500;
 const TRIAGE_ALLOWED_ACTIONS = new Set(['move', 'move_link', 'defer']);
-const TRIAGE_PROTECTED_PREFIXES = ['99 system/', '.obsidian/', '.stfolder/', '.git/', '.trash/'];
+const TRIAGE_PROTECTED_PREFIXES = [
+  '10 daily/',
+  '50 library/pdf extracts/',
+  '90 attachments/',
+  '99 system/',
+  '.obsidian/',
+  '.stfolder/',
+  '.stversions/',
+  '.git/',
+  '.trash/',
+];
 const TRIAGE_LIST_FIELDS = new Set(['related', 'tags', 'aliases']);
 const TRIAGE_PRESERVED_DATE_FIELDS = new Set(['date', 'date_shamsi']);
 const TRIAGE_UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const TRIAGE_SHA256_RE = /^[0-9a-fA-F]{64}$/;
 const TRIAGE_COMBINING_DIACRITIC_RE = /[\u064B-\u0654]/;
+const TRIAGE_SOURCE_TYPES = new Set(['article', 'book', 'video', 'paper', 'doc', 'podcast', 'tool']);
+const FRONTMATTER_KEY_LINE_RE = /^\s*[^\s#:][^:]*:(?:\s|$)/;
 
 const K = {
   knowledge: {
@@ -115,6 +127,8 @@ const K = {
 
 const KIND_ALIASES = { note: 'knowledge' };
 
+const TRIAGE_ALLOWED_TYPES = new Set(Object.keys(K).filter(k => k !== 'daily'));
+
 const STATUS_ENUMS = {
   project: ['active', 'done', 'archived'],
   area: ['active', 'done', 'archived'],
@@ -149,6 +163,16 @@ function validISO(value) {
   if (y < 1000) return false;
   const check = new Date(Date.UTC(y, m - 1, d, 12));
   return check.getUTCFullYear() === y && check.getUTCMonth() === m - 1 && check.getUTCDate() === d;
+}
+
+function validShamsiDate(value) {
+  if (typeof value !== 'string') return false;
+  const m = value.match(/^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/);
+  if (!m) return false;
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month >= 7 && day === 31) return false;
+  return true;
 }
 
 function gregorianToJalali(value) {
@@ -199,7 +223,7 @@ function validISOTimestamp(value) {
 
 function isoDateValue(value) {
   if (value instanceof Date) {
-    return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : '';
+    return Number.isFinite(value.getTime()) ? localDate(value) : '';
   }
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
@@ -332,19 +356,130 @@ function unescapeWikilinkPath(value) {
     .trim();
 }
 
+function safeDecodeURIComponent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function stripLinkFragmentAndQuery(raw) {
+  let out = String(raw || '');
+  const hashIdx = out.indexOf('#');
+  if (hashIdx >= 0) out = out.slice(0, hashIdx);
+  const queryIdx = out.indexOf('?');
+  if (queryIdx >= 0) out = out.slice(0, queryIdx);
+  return out;
+}
+
+function parseMarkdownLinkDestination(rawInner) {
+  const trimmed = String(rawInner || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('<')) {
+    const closeIdx = trimmed.indexOf('>');
+    if (closeIdx < 0) return '';
+    return trimmed.slice(1, closeIdx).trim();
+  }
+  const titleMatch = trimmed.match(/^([^\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?$/);
+  if (titleMatch) return titleMatch[1].trim();
+  return trimmed.split(/\s+/)[0].trim();
+}
+
+function parseMarkdownLink(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(')')) return null;
+  let labelEnd = -1;
+  let escaped = false;
+  for (let i = 1; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === ']') {
+      labelEnd = i;
+      break;
+    }
+  }
+  if (labelEnd < 0 || trimmed[labelEnd + 1] !== '(') return null;
+  const label = trimmed.slice(1, labelEnd);
+  const destStart = labelEnd + 2;
+  const inner = trimmed.slice(destStart, -1);
+  if (inner.trimStart().startsWith('<')) {
+    const trimmedInner = inner.trimStart();
+    let angleEnd = -1;
+    let esc = false;
+    for (let i = 1; i < trimmedInner.length; i++) {
+      const ch = trimmedInner[i];
+      if (esc) {
+        esc = false;
+        continue;
+      }
+      if (ch === '\\') {
+        esc = true;
+        continue;
+      }
+      if (ch === '>') {
+        angleEnd = i;
+        break;
+      }
+    }
+    if (angleEnd < 0) return null;
+    const afterAngle = trimmedInner.slice(angleEnd + 1).trim();
+    if (afterAngle && !/^(?:"[^"]*"|'[^']*')$/.test(afterAngle)) return null;
+    return { label, dest: trimmedInner.slice(1, angleEnd).trim() };
+  }
+  let depth = 1;
+  escaped = false;
+  for (let i = destStart; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0 && i !== trimmed.length - 1) return null;
+    }
+  }
+  if (depth !== 0) return null;
+  const dest = parseMarkdownLinkDestination(inner);
+  return dest ? { label, dest } : null;
+}
+
+function isExternalLinkScheme(dest) {
+  return /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(dest);
+}
+
 function wikilinkTarget(value) {
   if (typeof value !== 'string') return '';
-  let inner = value.trim();
-  if (inner.startsWith('[[') && inner.endsWith(']]')) {
-    inner = inner.slice(2, -2).trim();
-  } else {
-    return '';
+  const trimmed = value.trim();
+  if (trimmed.startsWith('[[') && trimmed.endsWith(']]')) {
+    let inner = trimmed.slice(2, -2).trim();
+    const pipeIdx = inner.indexOf('|');
+    if (pipeIdx >= 0) inner = inner.slice(0, pipeIdx);
+    const hashIdx = inner.indexOf('#');
+    if (hashIdx >= 0) inner = inner.slice(0, hashIdx);
+    return inner.trim();
   }
-  const pipeIdx = inner.indexOf('|');
-  if (pipeIdx >= 0) inner = inner.slice(0, pipeIdx);
-  const hashIdx = inner.indexOf('#');
-  if (hashIdx >= 0) inner = inner.slice(0, hashIdx);
-  return inner.trim();
+  const mdLink = parseMarkdownLink(trimmed);
+  if (!mdLink || !mdLink.dest) return '';
+  if (isExternalLinkScheme(mdLink.dest) || mdLink.dest.startsWith('#')) return '';
+  const withoutMeta = stripLinkFragmentAndQuery(mdLink.dest);
+  const decoded = safeDecodeURIComponent(withoutMeta).trim();
+  if (!decoded) return '';
+  return decoded.replace(/\.md$/i, '').trim();
 }
 
 function normalizeLinkCompare(target) {
@@ -629,10 +764,14 @@ function computeLineDirections(lines, targetIndices = null, options = null) {
   let start = 0;
 
   if (typeof lines[0] === 'string' && /^---\s*$/.test(lines[0])) {
+    let hasKeyLine = false;
     for (let j = 1; j < lines.length; j++) {
       if (typeof lines[j] === 'string' && /^(?:---|\.\.\.)\s*$/.test(lines[j])) {
-        start = j + 1;
+        if (hasKeyLine) start = j + 1;
         break;
+      }
+      if (typeof lines[j] === 'string' && FRONTMATTER_KEY_LINE_RE.test(lines[j])) {
+        hasKeyLine = true;
       }
     }
   }
@@ -1417,6 +1556,11 @@ class TitleModal extends Modal {
 
 module.exports = class Capture extends Plugin {
   onload() {
+    this._unloaded = false;
+    this._pendingTimers = new Set();
+    this._timerResolvers = new Map();
+    this._activeChildren = new Set();
+    this._activeNotices = new Set();
     this.creationQueue = Promise.resolve();
     this.dashboardUpdates = new Set();
     this.expandingFiles = new Set();
@@ -1518,14 +1662,15 @@ module.exports = class Capture extends Plugin {
       el.addClass('ivium-capture-buttons');
       for (const token of source.trim().split(/\s+/)) {
         if (!token) continue;
+        const key = token.toLowerCase();
         const kind = resolveKind(token);
-        if (!kind && !Object.hasOwn(actions, token)) continue;
-        const text = kind ? K[kind].label : ACTION_LABELS[token];
+        if (!kind && !Object.hasOwn(actions, key)) continue;
+        const text = kind ? K[kind].label : ACTION_LABELS[key];
         const button = el.createEl('button', { text });
         button.addEventListener('click', async () => {
           button.disabled = true;
           try {
-            await this.run(kind ? () => this.request(kind, ctx.sourcePath) : actions[token]);
+            await this.run(kind ? () => this.request(kind, ctx.sourcePath) : actions[key]);
           } finally {
             button.disabled = false;
           }
@@ -1534,11 +1679,57 @@ module.exports = class Capture extends Plugin {
     });
   }
 
+  delay(ms) {
+    if (this._unloaded) return Promise.resolve();
+    return new Promise(resolve => {
+      const finish = () => {
+        this._pendingTimers?.delete(id);
+        this._timerResolvers?.delete(id);
+        resolve();
+      };
+      const id = setTimeout(finish, ms);
+      this._pendingTimers?.add(id);
+      this._timerResolvers?.set(id, finish);
+    });
+  }
+
+  onunload() {
+    this._unloaded = true;
+    if (this._pendingTimers) {
+      for (const id of this._pendingTimers) {
+        clearTimeout(id);
+        this._timerResolvers?.get(id)?.();
+      }
+      this._pendingTimers.clear();
+    }
+    this._timerResolvers?.clear();
+    if (this._activeChildren) {
+      for (const child of this._activeChildren) {
+        try {
+          child?.kill?.();
+        } catch {
+          // ignore kill errors during unload
+        }
+      }
+      this._activeChildren.clear();
+    }
+    if (this._activeNotices) {
+      for (const notice of this._activeNotices) {
+        try {
+          notice?.hide?.();
+        } catch {
+          // ignore hide errors during unload
+        }
+      }
+      this._activeNotices.clear();
+    }
+  }
+
   async run(action) {
     try {
       return await action();
     } catch (error) {
-      new Notice(error?.message || String(error));
+      if (!this._unloaded) new Notice(error?.message || String(error));
       return null;
     }
   }
@@ -1554,13 +1745,19 @@ module.exports = class Capture extends Plugin {
     let start = 0;
     const first = lineAt(0);
     if (typeof first === 'string' && /^---\s*$/.test(first)) {
+      let hasKeyLine = false;
       for (let j = 1; ; j++) {
         const line = lineAt(j);
         if (typeof line !== 'string') break;
         if (/^(?:---|\.\.\.)\s*$/.test(line)) {
-          for (let k = 0; k <= j; k++) skipped.add(k);
-          start = j + 1;
+          if (hasKeyLine) {
+            for (let k = 0; k <= j; k++) skipped.add(k);
+            start = j + 1;
+          }
           break;
+        }
+        if (FRONTMATTER_KEY_LINE_RE.test(line)) {
+          hasKeyLine = true;
         }
       }
     }
@@ -2046,63 +2243,91 @@ module.exports = class Capture extends Plugin {
     if (typeof cursorLine !== 'number' || cursorLine < 0) return '';
 
     const sourcePdfRaw = typeof hostProps?.source_pdf === 'string' ? hostProps.source_pdf.trim() : '';
-    if (!sourcePdfRaw.startsWith('[[') || !sourcePdfRaw.endsWith(']]')) return '';
-    const sourceInner = sourcePdfRaw.slice(2, -2).trim();
-    const extractTargetBeforeMeta = rawInner => {
-      let escaped = false;
-      for (let i = 0; i < rawInner.length; i++) {
-        const ch = rawInner[i];
-        if (escaped) {
-          escaped = false;
-          continue;
+    let expectedPdfTarget = '';
+    if (sourcePdfRaw.startsWith('[[') && sourcePdfRaw.endsWith(']]')) {
+      const sourceInner = sourcePdfRaw.slice(2, -2).trim();
+      const extractTargetBeforeMeta = rawInner => {
+        let escaped = false;
+        for (let i = 0; i < rawInner.length; i++) {
+          const ch = rawInner[i];
+          if (escaped) {
+            escaped = false;
+            continue;
+          }
+          if (ch === '\\') {
+            escaped = true;
+            continue;
+          }
+          if (ch === '|' || ch === '#') return rawInner.slice(0, i);
         }
-        if (ch === '\\') {
-          escaped = true;
-          continue;
-        }
-        if (ch === '|' || ch === '#') return rawInner.slice(0, i);
+        return rawInner;
+      };
+      expectedPdfTarget = unescapeWikilinkPath(extractTargetBeforeMeta(sourceInner));
+    } else {
+      const sourceMdLink = parseMarkdownLink(sourcePdfRaw);
+      if (sourceMdLink && sourceMdLink.dest && !isExternalLinkScheme(sourceMdLink.dest)) {
+        expectedPdfTarget = unescapeWikilinkPath(
+          safeDecodeURIComponent(stripLinkFragmentAndQuery(sourceMdLink.dest)),
+        );
       }
-      return rawInner;
-    };
-    const expectedPdfTarget = unescapeWikilinkPath(extractTargetBeforeMeta(sourceInner));
+    }
     if (!expectedPdfTarget) return '';
     const expectedPdfFile = this.resolveVaultFile(expectedPdfTarget, host.path);
+
+    const isRangeLabel = label =>
+      /(?:صفحات|pages?|pp\.?)\s*[\d۰-۹٠-٩]+\s*(?:تا|-|–|—|to)\s*[\d۰-۹٠-٩]+/i.test(label) ||
+      /^\s*[\d۰-۹٠-٩]+\s*[-–—]\s*[\d۰-۹٠-٩]+\s*$/.test(label);
+
+    const matchesExpectedPdf = headingPdfPath => {
+      if (!headingPdfPath) return false;
+      const headingPdfFile = this.resolveVaultFile(headingPdfPath, host.path);
+      const exactMatch = headingPdfPath.toLowerCase() === expectedPdfTarget.toLowerCase();
+      const resolvedMatch = Boolean(
+        headingPdfFile && expectedPdfFile && headingPdfFile.path === expectedPdfFile.path,
+      );
+      return exactMatch || resolvedMatch;
+    };
 
     for (let lineNo = cursorLine; lineNo >= 0; lineNo--) {
       const line = editor.getLine(lineNo);
       if (typeof line !== 'string') continue;
       if (!/^##\s/.test(line)) continue;
 
-      const headingMatch = line.match(/^##\s+\[\[(((?:\\.|[^\]])+))\]\]\s*$/);
-      if (!headingMatch) return '';
-      const inner = headingMatch[1];
+      const headingMatch = line.match(/^##\s+\[\[(((?:\\.|[^\]\\])+))\]\]\s*$/);
+      if (headingMatch) {
+        const inner = headingMatch[1];
 
-      const pipeMatch = inner.match(/^((?:\\.|[^|])*)\|([\s\S]*)$/);
-      if (!pipeMatch) return '';
-      const linkPart = pipeMatch[1];
-      const label = pipeMatch[2];
+        const pipeMatch = inner.match(/^((?:\\.|[^|\\])*)\|([\s\S]*)$/);
+        if (!pipeMatch) return '';
+        const linkPart = pipeMatch[1];
+        const label = pipeMatch[2];
 
-      const pageMatch = linkPart.match(/^([\s\S]*)#page=(\d+)$/);
-      if (!pageMatch) return '';
-      if (pageMatch[1].endsWith('\\')) return '';
+        const pageMatch = linkPart.match(/^([\s\S]*)#page=(\d+)$/);
+        if (!pageMatch) return '';
+        if (pageMatch[1].endsWith('\\')) return '';
 
-      if (
-        /(?:صفحات|pages?|pp\.?)\s*[\d۰-۹٠-٩]+\s*(?:تا|-|–|—|to)\s*[\d۰-۹٠-٩]+/i.test(label) ||
-        /^\s*[\d۰-۹٠-٩]+\s*[-–—]\s*[\d۰-۹٠-٩]+\s*$/.test(label)
-      ) {
-        return '';
+        if (isRangeLabel(label)) return '';
+
+        const headingPdfPath = unescapeWikilinkPath(pageMatch[1]);
+        if (!matchesExpectedPdf(headingPdfPath)) return '';
+
+        return `[[${inner}]]`;
       }
 
-      const headingPdfPath = unescapeWikilinkPath(pageMatch[1]);
-      if (!headingPdfPath) return '';
-      const headingPdfFile = this.resolveVaultFile(headingPdfPath, host.path);
-      const exactMatch = headingPdfPath.toLowerCase() === expectedPdfTarget.toLowerCase();
-      const resolvedMatch = Boolean(
-        headingPdfFile && expectedPdfFile && headingPdfFile.path === expectedPdfFile.path,
-      );
-      if (!exactMatch && !resolvedMatch) return '';
+      const headingRest = line.replace(/^##\s+/, '').trim();
+      const mdHeading = parseMarkdownLink(headingRest);
+      if (!mdHeading || !mdHeading.dest || isExternalLinkScheme(mdHeading.dest)) return '';
+      const mdPageMatch = mdHeading.dest.match(/^([\s\S]*)#page=(\d+)$/);
+      if (!mdPageMatch) return '';
+      if (mdPageMatch[1].endsWith('\\')) return '';
+      if (isRangeLabel(mdHeading.label)) return '';
 
-      return `[[${inner}]]`;
+      const mdPdfPath = unescapeWikilinkPath(
+        safeDecodeURIComponent(stripLinkFragmentAndQuery(mdPageMatch[1])),
+      );
+      if (!matchesExpectedPdf(mdPdfPath)) return '';
+
+      return headingRest;
     }
     return '';
   }
@@ -2649,6 +2874,7 @@ module.exports = class Capture extends Plugin {
         });
 
         let expectedMutatedText = '';
+        let bodyChanged = false;
         await this.app.vault.process(file, text => {
           const liveParsed = this.parseExpandNoteContent(text);
           if (!liveParsed.ok) {
@@ -2660,6 +2886,7 @@ module.exports = class Capture extends Plugin {
           const header = headerMatch ? headerMatch[0] : '';
           const body = headerMatch ? clean.slice(header.length) : clean;
           const mergedBody = this.mergeTemplateBody(body, templateBody, targetBasename);
+          bodyChanged = mergedBody !== body;
           expectedMutatedText = header + mergedBody;
           return expectedMutatedText;
         });
@@ -2723,12 +2950,15 @@ module.exports = class Capture extends Plugin {
                 msg = `Expanded note updated, but moving file to ${finalPath} failed (${renameErr?.message || String(renameErr)}); rollback also failed: ${rollbackErr?.message || String(rollbackErr)}`;
               }
             }
-            new Notice(msg);
             throw new Error(msg);
           }
           new Notice(`Expanded and moved to ${finalPath}.`);
         } else {
-          new Notice('Note expanded with missing template sections.');
+          new Notice(
+            bodyChanged
+              ? 'Note expanded with missing template sections.'
+              : 'Note expanded (already up to date).',
+          );
         }
         return file;
       };
@@ -2784,6 +3014,63 @@ module.exports = class Capture extends Plugin {
     };
   }
 
+  validateTriageFrontmatter(patch, existingProps = {}) {
+    if (patch === undefined || patch === null) return { ok: true };
+    if (typeof patch !== 'object' || Array.isArray(patch)) {
+      return { ok: false, reason: 'invalid_frontmatter' };
+    }
+    const hasType = Object.hasOwn(patch, 'type') && patch.type !== undefined;
+    if (hasType && (typeof patch.type !== 'string' || !TRIAGE_ALLOWED_TYPES.has(patch.type))) {
+      return { ok: false, reason: 'invalid_frontmatter' };
+    }
+    const effectiveType = hasType
+      ? patch.type
+      : typeof existingProps?.type === 'string'
+        ? existingProps.type.trim().toLowerCase()
+        : '';
+    if (Object.hasOwn(patch, 'status') && patch.status !== undefined) {
+      const allowedStatuses = Object.hasOwn(STATUS_ENUMS, effectiveType)
+        ? STATUS_ENUMS[effectiveType]
+        : null;
+      if (
+        allowedStatuses &&
+        (typeof patch.status !== 'string' || !allowedStatuses.includes(patch.status))
+      ) {
+        return { ok: false, reason: 'invalid_frontmatter' };
+      }
+    }
+    if (Object.hasOwn(patch, 'source_type') && patch.source_type !== undefined) {
+      if (typeof patch.source_type !== 'string' || !TRIAGE_SOURCE_TYPES.has(patch.source_type)) {
+        return { ok: false, reason: 'invalid_frontmatter' };
+      }
+    }
+    if (Object.hasOwn(patch, 'date') && patch.date !== undefined) {
+      if (!validISO(patch.date)) {
+        return { ok: false, reason: 'invalid_frontmatter' };
+      }
+    }
+    if (Object.hasOwn(patch, 'date_shamsi') && patch.date_shamsi !== undefined) {
+      if (!validShamsiDate(patch.date_shamsi)) {
+        return { ok: false, reason: 'invalid_frontmatter' };
+      }
+    }
+    if (Object.hasOwn(patch, 'related') && patch.related !== undefined) {
+      const relatedEntries = Array.isArray(patch.related)
+        ? patch.related
+        : typeof patch.related === 'string'
+          ? [patch.related]
+          : [];
+      if (
+        relatedEntries.some(
+          item => typeof item === 'string' && TRIAGE_COMBINING_DIACRITIC_RE.test(item),
+        )
+      ) {
+        return { ok: false, reason: 'invalid_frontmatter' };
+      }
+    }
+    return { ok: true };
+  }
+
   applyTriageFrontmatter(fm, patch, action, sourcePath) {
     const resolveFn = (entry, fromPath) => this.resolveLinkFile(entry, fromPath);
     if (patch && typeof patch === 'object') {
@@ -2799,11 +3086,10 @@ module.exports = class Capture extends Plugin {
           if (key === 'related') {
             fm.related = appendRelatedUnique(fm.related, toStringList(value), resolveFn, sourcePath);
           } else if (key === 'tags') {
-            fm.tags = mergeListUnique(
-              fm.tags,
-              value,
-              item => item.replace(/^#+/, '').toLowerCase(),
-            );
+            const stripTag = item => item.replace(/^#+/, '').trim();
+            const existingTags = toStringList(fm.tags).map(stripTag).filter(Boolean);
+            const addedTags = toStringList(value).map(stripTag).filter(Boolean);
+            fm.tags = mergeListUnique(existingTags, addedTags, item => item.toLowerCase());
           } else {
             fm.aliases = mergeListUnique(fm.aliases, value);
           }
@@ -2830,7 +3116,7 @@ module.exports = class Capture extends Plugin {
       const alwaysUpdateLinks =
         this.app?.vault?.getConfig?.('alwaysUpdateLinks') ??
         this.app?.vault?.config?.alwaysUpdateLinks;
-      if (alwaysUpdateLinks === false) {
+      if (alwaysUpdateLinks !== true) {
         new Notice(
           'Enable "Automatically update internal links" (alwaysUpdateLinks) before applying a triage plan.',
         );
@@ -2935,135 +3221,180 @@ module.exports = class Capture extends Plugin {
           record(entry, 'skipped', 'source_not_found');
           continue;
         }
+        if (this.expandingFiles.has(sourceFile)) {
+          record(entry, 'skipped', 'source_busy');
+          continue;
+        }
+        this.expandingFiles.add(sourceFile);
 
-        const isMove = entry.action === 'move' || entry.action === 'move_link';
-        let sanitizedTargetPath = null;
+        try {
+          const isMove = entry.action === 'move' || entry.action === 'move_link';
+          let sanitizedTargetPath = null;
 
-        if (isMove) {
-          const targetCheck = validateTriageMdPath(op.target);
-          if (!targetCheck.ok) {
-            record(entry, 'skipped', targetCheck.reason);
-            continue;
-          }
-          entry.target = targetCheck.path;
+          if (isMove) {
+            const targetCheck = validateTriageMdPath(op.target);
+            if (!targetCheck.ok) {
+              record(entry, 'skipped', targetCheck.reason);
+              continue;
+            }
+            entry.target = targetCheck.path;
 
-          if (isTriageProtectedPath(targetCheck.path)) {
-            record(entry, 'skipped', 'protected_path');
-            continue;
-          }
-          if (targetCheck.path.toLowerCase().startsWith('00 inbox/')) {
-            record(entry, 'skipped', 'target_inside_inbox');
-            continue;
-          }
-          if (!sanitizeTitleCore(targetCheck.stem) || TRIAGE_COMBINING_DIACRITIC_RE.test(targetCheck.stem)) {
-            record(entry, 'skipped', 'invalid_target_name');
-            continue;
-          }
+            if (targetCheck.folder === '' || isTriageProtectedPath(targetCheck.path)) {
+              record(entry, 'skipped', 'protected_path');
+              continue;
+            }
+            if (targetCheck.path.toLowerCase().startsWith('00 inbox/')) {
+              record(entry, 'skipped', 'target_inside_inbox');
+              continue;
+            }
+            if (
+              !sanitizeTitleCore(targetCheck.stem) ||
+              TRIAGE_COMBINING_DIACRITIC_RE.test(targetCheck.stem) ||
+              TRIAGE_COMBINING_DIACRITIC_RE.test(targetCheck.folder)
+            ) {
+              record(entry, 'skipped', 'invalid_target_name');
+              continue;
+            }
 
-          const sanitizedStem = safeTitle(targetCheck.stem);
-          sanitizedTargetPath = targetCheck.folder
-            ? `${targetCheck.folder}/${sanitizedStem}.md`
-            : `${sanitizedStem}.md`;
-          entry.target = sanitizedTargetPath;
+            const sanitizedStem = safeTitle(targetCheck.stem);
+            sanitizedTargetPath = targetCheck.folder
+              ? `${targetCheck.folder}/${sanitizedStem}.md`
+              : `${sanitizedStem}.md`;
+            if (sanitizedStem !== targetCheck.stem) {
+              entry.requested_target = targetCheck.path;
+            }
+            entry.target = sanitizedTargetPath;
 
-          if (isTriageProtectedPath(sanitizedTargetPath)) {
-            record(entry, 'skipped', 'protected_path');
-            continue;
-          }
-          if (sanitizedTargetPath.toLowerCase().startsWith('00 inbox/')) {
-            record(entry, 'skipped', 'target_inside_inbox');
-            continue;
-          }
+            if (isTriageProtectedPath(sanitizedTargetPath)) {
+              record(entry, 'skipped', 'protected_path');
+              continue;
+            }
+            if (sanitizedTargetPath.toLowerCase().startsWith('00 inbox/')) {
+              record(entry, 'skipped', 'target_inside_inbox');
+              continue;
+            }
 
-          if (targetCheck.folder) {
-            const parentFolder = vault.getAbstractFileByPath(targetCheck.folder);
-            if (!parentFolder || parentFolder instanceof TFile) {
-              record(entry, 'skipped', 'missing_target_folder');
+            if (targetCheck.folder) {
+              const parentFolder = vault.getAbstractFileByPath(targetCheck.folder);
+              if (!parentFolder || parentFolder instanceof TFile) {
+                record(entry, 'skipped', 'missing_target_folder');
+                continue;
+              }
+            }
+
+            const allFiles =
+              typeof vault.getFiles === 'function'
+                ? vault.getFiles()
+                : (vault.getAllLoadedFiles?.() || []).filter(file => file instanceof TFile);
+            const targetLower = sanitizedTargetPath.toLowerCase();
+            const hasCaseInsensitiveCollision = allFiles.some(
+              file => normalizePath(file.path).toLowerCase() === targetLower,
+            );
+            if (hasCaseInsensitiveCollision || (await adapter.exists?.(sanitizedTargetPath))) {
+              record(entry, 'skipped', 'target_exists');
               continue;
             }
           }
 
-          const allFiles =
-            typeof vault.getFiles === 'function'
-              ? vault.getFiles()
-              : (vault.getAllLoadedFiles?.() || []).filter(file => file instanceof TFile);
-          const targetLower = sanitizedTargetPath.toLowerCase();
-          const hasCaseInsensitiveCollision = allFiles.some(
-            file => normalizePath(file.path).toLowerCase() === targetLower,
-          );
-          if (hasCaseInsensitiveCollision || (await adapter.exists?.(sanitizedTargetPath))) {
-            record(entry, 'skipped', 'target_exists');
+          const expectedSha = typeof op.source_sha256 === 'string' ? op.source_sha256.trim() : '';
+          if (!TRIAGE_SHA256_RE.test(expectedSha)) {
+            record(entry, 'skipped', 'invalid_sha256');
             continue;
           }
-        }
 
-        const expectedSha = typeof op.source_sha256 === 'string' ? op.source_sha256.trim() : '';
-        if (!TRIAGE_SHA256_RE.test(expectedSha)) {
-          record(entry, 'skipped', 'invalid_sha256');
-          continue;
-        }
-
-        let actualSha;
-        try {
-          const rawBytes = await adapter.readBinary(sourceFile.path);
-          const buf = ArrayBuffer.isView(rawBytes)
-            ? Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength)
-            : Buffer.from(rawBytes);
-          actualSha = crypto.createHash('sha256').update(buf).digest('hex');
-        } catch (readBinErr) {
-          record(entry, 'failed', `read_binary_failed: ${readBinErr?.message || String(readBinErr)}`);
-          continue;
-        }
-
-        if (actualSha.toLowerCase() !== expectedSha.toLowerCase()) {
-          record(entry, 'skipped', 'sha256_mismatch');
-          continue;
-        }
-
-        const hasFrontmatterPatch = op.frontmatter !== undefined && op.frontmatter !== null;
-        if (
-          hasFrontmatterPatch &&
-          (typeof op.frontmatter !== 'object' || Array.isArray(op.frontmatter))
-        ) {
-          record(entry, 'skipped', 'invalid_frontmatter');
-          continue;
-        }
-
-        try {
-          await fileManager.processFrontMatter(sourceFile, fm => {
-            this.applyTriageFrontmatter(fm, hasFrontmatterPatch ? op.frontmatter : null, entry.action, sourceCheck.path);
-          });
-        } catch (fmErr) {
-          record(entry, 'failed', fmErr?.message || String(fmErr));
-          continue;
-        }
-
-        if (isMove) {
+          const initialMtime = sourceFile.stat?.mtime;
+          let actualSha;
+          let sourceBuf;
           try {
-            await fileManager.renameFile(sourceFile, sanitizedTargetPath);
-          } catch (renameErr) {
-            record(entry, 'failed_after_frontmatter', renameErr?.message || String(renameErr));
+            const rawBytes = await adapter.readBinary(sourceFile.path);
+            sourceBuf = ArrayBuffer.isView(rawBytes)
+              ? Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength)
+              : Buffer.from(rawBytes);
+            actualSha = crypto.createHash('sha256').update(sourceBuf).digest('hex');
+          } catch (readBinErr) {
+            record(entry, 'failed', `read_binary_failed: ${readBinErr?.message || String(readBinErr)}`);
             continue;
           }
 
-          const targetAfter = vault.getAbstractFileByPath(sanitizedTargetPath);
-          const oldAfter = vault.getAbstractFileByPath(sourceCheck.path);
-          if (!(targetAfter instanceof TFile)) {
-            record(entry, 'failed_after_frontmatter', 'verify_target_missing');
+          if (actualSha.toLowerCase() !== expectedSha.toLowerCase()) {
+            record(entry, 'skipped', 'sha256_mismatch');
             continue;
           }
-          if (oldAfter) {
-            record(entry, 'failed_after_frontmatter', 'verify_source_still_exists');
+
+          const parsedExisting = this.parseExpandNoteContent(sourceBuf.toString('utf8'));
+          const existingProps = parsedExisting.ok ? parsedExisting.props : {};
+          const hasFrontmatterPatch = op.frontmatter !== undefined && op.frontmatter !== null;
+          const fmCheck = this.validateTriageFrontmatter(op.frontmatter, existingProps);
+          if (!fmCheck.ok) {
+            record(entry, 'skipped', fmCheck.reason);
             continue;
           }
-          record(entry, 'applied', 'ok');
-        } else {
-          const deferredAfter = vault.getAbstractFileByPath(sourceCheck.path);
-          if (!(deferredAfter instanceof TFile)) {
-            record(entry, 'failed_after_frontmatter', 'verify_source_missing');
+
+          if (
+            sourceFile.path !== sourceCheck.path ||
+            (typeof initialMtime === 'number' && sourceFile.stat?.mtime !== initialMtime)
+          ) {
+            record(entry, 'skipped', 'sha256_mismatch');
             continue;
           }
-          record(entry, 'applied', 'deferred');
+          try {
+            const recheckBytes = await adapter.readBinary(sourceCheck.path);
+            const recheckBuf = ArrayBuffer.isView(recheckBytes)
+              ? Buffer.from(recheckBytes.buffer, recheckBytes.byteOffset, recheckBytes.byteLength)
+              : Buffer.from(recheckBytes);
+            const recheckSha = crypto.createHash('sha256').update(recheckBuf).digest('hex');
+            if (recheckSha.toLowerCase() !== expectedSha.toLowerCase()) {
+              record(entry, 'skipped', 'sha256_mismatch');
+              continue;
+            }
+          } catch (recheckErr) {
+            record(entry, 'failed', `read_binary_failed: ${recheckErr?.message || String(recheckErr)}`);
+            continue;
+          }
+
+          try {
+            await fileManager.processFrontMatter(sourceFile, fm => {
+              this.applyTriageFrontmatter(
+                fm,
+                hasFrontmatterPatch ? op.frontmatter : null,
+                entry.action,
+                sourceCheck.path,
+              );
+            });
+          } catch (fmErr) {
+            record(entry, 'failed', fmErr?.message || String(fmErr));
+            continue;
+          }
+
+          if (isMove) {
+            try {
+              await fileManager.renameFile(sourceFile, sanitizedTargetPath);
+            } catch (renameErr) {
+              record(entry, 'failed_after_frontmatter', renameErr?.message || String(renameErr));
+              continue;
+            }
+
+            const targetAfter = vault.getAbstractFileByPath(sanitizedTargetPath);
+            const oldAfter = vault.getAbstractFileByPath(sourceCheck.path);
+            if (!(targetAfter instanceof TFile)) {
+              record(entry, 'failed_after_frontmatter', 'verify_target_missing');
+              continue;
+            }
+            if (oldAfter) {
+              record(entry, 'failed_after_frontmatter', 'verify_source_still_exists');
+              continue;
+            }
+            record(entry, 'applied', 'ok');
+          } else {
+            const deferredAfter = vault.getAbstractFileByPath(sourceCheck.path);
+            if (!(deferredAfter instanceof TFile)) {
+              record(entry, 'failed_after_frontmatter', 'verify_source_missing');
+              continue;
+            }
+            record(entry, 'applied', 'deferred');
+          }
+        } finally {
+          this.expandingFiles.delete(sourceFile);
         }
       }
 
@@ -3102,11 +3433,28 @@ module.exports = class Capture extends Plugin {
         operations: results,
       };
 
-      const reportPath = uniqueSiblingFilePath(fs, path, triageDir, `triage_report_${stamp}`, '.json');
-      try {
-        fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', { encoding: 'utf8' });
-      } catch (writeErr) {
-        new Notice(`Failed to write triage report: ${writeErr?.message || String(writeErr)}`);
+      const reportPayload = JSON.stringify(report, null, 2) + '\n';
+      const MAX_REPORT_RETRIES = 100;
+      let reportWritten = false;
+      let lastWriteErr = null;
+      for (let attempt = 1; attempt <= MAX_REPORT_RETRIES; attempt++) {
+        const candidateName =
+          attempt === 1
+            ? `triage_report_${stamp}.json`
+            : `triage_report_${stamp}-${attempt}.json`;
+        const reportPath = path.join(triageDir, candidateName);
+        try {
+          fs.writeFileSync(reportPath, reportPayload, { encoding: 'utf8', flag: 'wx' });
+          reportWritten = true;
+          break;
+        } catch (writeErr) {
+          lastWriteErr = writeErr;
+          if (writeErr?.code === 'EEXIST') continue;
+          break;
+        }
+      }
+      if (!reportWritten) {
+        new Notice(`Failed to write triage report: ${lastWriteErr?.message || String(lastWriteErr)}`);
       }
 
       new Notice(`Applied: ${applied} | Skipped: ${skipped} | Failed: ${failed}`);
@@ -3143,19 +3491,21 @@ module.exports = class Capture extends Plugin {
   }
 
   async openExtractedNote(vaultPath) {
-    if (!vaultPath) return null;
+    if (this._unloaded || !vaultPath) return null;
     const { vault, workspace } = this.app;
     const targetPath = normalizePath(vaultPath);
     let target = vault.getAbstractFileByPath(targetPath);
     if (!(target instanceof TFile) && typeof vault.adapter?.exists === 'function') {
       for (let attempt = 0; attempt < 6; attempt++) {
+        if (this._unloaded) return null;
         if (!(await vault.adapter.exists(targetPath))) break;
-        await new Promise(resolve => setTimeout(resolve, 150));
+        await this.delay(150);
+        if (this._unloaded) return null;
         target = vault.getAbstractFileByPath(targetPath);
         if (target instanceof TFile) break;
       }
     }
-    if (!(target instanceof TFile)) return null;
+    if (this._unloaded || !(target instanceof TFile)) return null;
     const leaf = workspace.getLeaf?.('tab') || workspace.getLeaf?.(true) || this.mainLeaf();
     await leaf?.openFile?.(target);
     return target;
@@ -3170,6 +3520,14 @@ module.exports = class Capture extends Plugin {
         reject(error);
         return;
       }
+      this._activeChildren?.add(child);
+      if (this._unloaded) {
+        try {
+          child?.kill?.();
+        } catch {
+          // ignore kill errors during unload
+        }
+      }
       let settled = false;
       let stdoutBuffer = '';
       let stderrBuffer = '';
@@ -3180,7 +3538,7 @@ module.exports = class Capture extends Plugin {
         stdoutBuffer = isFinal ? '' : lines.pop() ?? '';
         for (const line of lines) {
           const trimmed = line.trim();
-          if (trimmed) onStdoutLine(trimmed);
+          if (trimmed && !this._unloaded) onStdoutLine(trimmed);
         }
       };
 
@@ -3191,11 +3549,13 @@ module.exports = class Capture extends Plugin {
         stderrBuffer += typeof data === 'string' ? data : data.toString('utf8');
       });
       child.on('error', error => {
+        this._activeChildren?.delete(child);
         if (settled) return;
         settled = true;
         reject(error);
       });
       child.on('close', code => {
+        this._activeChildren?.delete(child);
         if (settled) return;
         settled = true;
         flushStdout('', true);
@@ -3213,15 +3573,28 @@ module.exports = class Capture extends Plugin {
       env: { ...baseEnv, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
     };
     const scriptArgs = [scriptPath, pdfAbsPath];
+    const isWindows = typeof process !== 'undefined' && process.platform === 'win32';
+    const isStoreAliasResult = res => {
+      if (!res || res.code === 0) return false;
+      if (res.code === 9009) return true;
+      const stderr = String(res.stderr || '');
+      return /was not found; run without arguments to install from the Microsoft Store|App execution aliases/i.test(
+        stderr,
+      );
+    };
+    let result;
     try {
-      return await this.spawnPdfAttempt(childProcess, 'python', scriptArgs, options, onStdoutLine);
+      result = await this.spawnPdfAttempt(childProcess, 'python', scriptArgs, options, onStdoutLine);
     } catch (error) {
-      const isWindows = typeof process !== 'undefined' && process.platform === 'win32';
-      if (isWindows && error?.code === 'ENOENT') {
+      if (isWindows && !this._unloaded && error?.code === 'ENOENT') {
         return this.spawnPdfAttempt(childProcess, 'py', ['-3', ...scriptArgs], options, onStdoutLine);
       }
       throw error;
     }
+    if (isWindows && !this._unloaded && isStoreAliasResult(result)) {
+      return this.spawnPdfAttempt(childProcess, 'py', ['-3', ...scriptArgs], options, onStdoutLine);
+    }
+    return result;
   }
 
   async extractPdf(file) {
@@ -3256,6 +3629,7 @@ module.exports = class Capture extends Plugin {
 
     const pdfAbsPath = path.join(resolvedVault, ...file.path.split('/'));
     const progressNotice = new Notice(`Starting PDF extraction: ${file.name}...`, 0);
+    this._activeNotices?.add(progressNotice);
     let outputPath = '';
 
     try {
@@ -3265,6 +3639,7 @@ module.exports = class Capture extends Plugin {
         scriptPath,
         pdfAbsPath,
         line => {
+          if (this._unloaded) return;
           const progressMatch = line.match(/^PROGRESS:(\d+)\/(\d+)$/);
           if (progressMatch) {
             setNoticeMessage(
@@ -3278,6 +3653,8 @@ module.exports = class Capture extends Plugin {
           }
         },
       );
+
+      if (this._unloaded) return null;
 
       if (result.code === 0) {
         new Notice(
@@ -3298,6 +3675,7 @@ module.exports = class Capture extends Plugin {
       new Notice(`PDF extraction failed for "${file.name}": ${reason}`, 10000);
       return null;
     } catch (error) {
+      if (this._unloaded) return null;
       const msg =
         error?.code === 'ENOENT'
           ? 'Python (python or py) was not found; install Python first.'
@@ -3305,6 +3683,7 @@ module.exports = class Capture extends Plugin {
       new Notice(`PDF extraction failed for "${file.name}": ${msg}`, 10000);
       return null;
     } finally {
+      this._activeNotices?.delete(progressNotice);
       progressNotice.hide?.();
       this.activePdfExtractions.delete(file);
     }
@@ -3354,3 +3733,5 @@ module.exports.safeTitle = safeTitle;
 module.exports.utf8ByteLength = utf8ByteLength;
 module.exports.toVaultWikilink = toVaultWikilink;
 module.exports.appendRelatedUnique = appendRelatedUnique;
+module.exports.isoDateValue = isoDateValue;
+module.exports.wikilinkTarget = wikilinkTarget;
