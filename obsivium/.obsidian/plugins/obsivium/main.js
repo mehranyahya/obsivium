@@ -648,7 +648,12 @@ function setNoticeMessage(notice, message) {
 
 function toggleRlmOnLine(line) {
   if (typeof line !== 'string' || !line.trim()) return line;
-  if (HR_LINE_RE.test(line) || FENCE_LINE_RE.test(line) || MATH_LINE_RE.test(line)) {
+  if (
+    HR_LINE_RE.test(line) ||
+    FENCE_LINE_RE.test(line) ||
+    MATH_LINE_RE.test(line) ||
+    CALLOUT_HEADER_RE.test(line)
+  ) {
     return line;
   }
   const match = line.match(RLM_PREFIX_RE);
@@ -1813,7 +1818,7 @@ module.exports = class Capture extends Plugin {
         continue;
       }
 
-      if (!line.trim() || HR_LINE_RE.test(line)) {
+      if (!line.trim() || HR_LINE_RE.test(line) || CALLOUT_HEADER_RE.test(line)) {
         skipped.add(i);
       }
     }
@@ -2472,10 +2477,13 @@ module.exports = class Capture extends Plugin {
     await this.ensureFolder(spec.folder);
     const targetPath = await this.uniqueNotePath(spec.folder, title);
     const basename = targetPath.split('/').pop().replace(/\.md$/i, '');
-    let cleanBody = templateBody.replaceAll('{{title}}', basename).replace(/^\r?\n/, '');
+    let cleanBody = templateBody.replaceAll('{{title}}', () => basename).replace(/^\r?\n/, '');
     if (kind === 'knowledge' && ctx.pdfCitation) {
       if (/^## Notes\b[^\r\n]*$/m.test(cleanBody)) {
-        cleanBody = cleanBody.replace(/^(## Notes\b[^\r\n]*)/m, `$1\n\nSource: ${ctx.pdfCitation}\n`);
+        cleanBody = cleanBody.replace(
+          /^(## Notes\b[^\r\n]*)/m,
+          match => `${match}\n\nSource: ${ctx.pdfCitation}\n`,
+        );
       } else {
         cleanBody = cleanBody.replace(/\s+$/, '') + `\n\n## Notes\n\nSource: ${ctx.pdfCitation}\n`;
       }
@@ -2514,7 +2522,7 @@ module.exports = class Capture extends Plugin {
   }
 
   mergeTemplateBody(existingBody, templateBody, title) {
-    const filledTemplate = templateBody.replaceAll('{{title}}', title).trim();
+    const filledTemplate = templateBody.replaceAll('{{title}}', () => title).trim();
     if (!filledTemplate) return existingBody;
 
     const existingButtonBlocks = new Set(
@@ -3014,57 +3022,94 @@ module.exports = class Capture extends Plugin {
     };
   }
 
-  validateTriageFrontmatter(patch, existingProps = {}) {
-    if (patch === undefined || patch === null) return { ok: true };
-    if (typeof patch !== 'object' || Array.isArray(patch)) {
+  validateTriageFrontmatter(patch, existingProps = {}, action = '') {
+    const isMove = action === 'move' || action === 'move_link';
+    if (patch !== undefined) {
+      if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
+        return { ok: false, reason: 'invalid_frontmatter' };
+      }
+    }
+    const p = patch || {};
+    const hasType = Object.hasOwn(p, 'type') && p.type !== undefined;
+    if (hasType && (typeof p.type !== 'string' || !TRIAGE_ALLOWED_TYPES.has(p.type))) {
       return { ok: false, reason: 'invalid_frontmatter' };
     }
-    const hasType = Object.hasOwn(patch, 'type') && patch.type !== undefined;
-    if (hasType && (typeof patch.type !== 'string' || !TRIAGE_ALLOWED_TYPES.has(patch.type))) {
-      return { ok: false, reason: 'invalid_frontmatter' };
-    }
+    const hasStatus = Object.hasOwn(p, 'status') && p.status !== undefined;
     const effectiveType = hasType
-      ? patch.type
+      ? p.type
       : typeof existingProps?.type === 'string'
         ? existingProps.type.trim().toLowerCase()
         : '';
-    if (Object.hasOwn(patch, 'status') && patch.status !== undefined) {
-      const allowedStatuses = Object.hasOwn(STATUS_ENUMS, effectiveType)
-        ? STATUS_ENUMS[effectiveType]
-        : null;
+    const allowedStatuses = Object.hasOwn(STATUS_ENUMS, effectiveType)
+      ? STATUS_ENUMS[effectiveType]
+      : null;
+    if (hasStatus) {
+      if (!allowedStatuses || typeof p.status !== 'string' || !allowedStatuses.includes(p.status)) {
+        return { ok: false, reason: 'invalid_frontmatter' };
+      }
+    }
+    if (isMove || hasType || hasStatus) {
+      const effectiveStatus = hasStatus ? p.status : existingProps?.status;
       if (
         allowedStatuses &&
-        (typeof patch.status !== 'string' || !allowedStatuses.includes(patch.status))
+        !isEmptyProp(effectiveStatus) &&
+        (typeof effectiveStatus !== 'string' || !allowedStatuses.includes(effectiveStatus))
       ) {
         return { ok: false, reason: 'invalid_frontmatter' };
       }
     }
-    if (Object.hasOwn(patch, 'source_type') && patch.source_type !== undefined) {
-      if (typeof patch.source_type !== 'string' || !TRIAGE_SOURCE_TYPES.has(patch.source_type)) {
+    if (Object.hasOwn(p, 'triage_status')) {
+      if (action !== 'defer' || p.triage_status !== 'deferred') {
         return { ok: false, reason: 'invalid_frontmatter' };
       }
     }
-    if (Object.hasOwn(patch, 'date') && patch.date !== undefined) {
-      if (!validISO(patch.date)) {
+    if (Object.hasOwn(p, 'source_type') && p.source_type !== undefined) {
+      if (typeof p.source_type !== 'string' || !TRIAGE_SOURCE_TYPES.has(p.source_type)) {
         return { ok: false, reason: 'invalid_frontmatter' };
       }
     }
-    if (Object.hasOwn(patch, 'date_shamsi') && patch.date_shamsi !== undefined) {
-      if (!validShamsiDate(patch.date_shamsi)) {
-        return { ok: false, reason: 'invalid_frontmatter' };
-      }
+    const hasDate = Object.hasOwn(p, 'date') && p.date !== undefined;
+    if (hasDate && !validISO(p.date)) {
+      return { ok: false, reason: 'invalid_frontmatter' };
     }
-    if (Object.hasOwn(patch, 'related') && patch.related !== undefined) {
-      const relatedEntries = Array.isArray(patch.related)
-        ? patch.related
-        : typeof patch.related === 'string'
-          ? [patch.related]
-          : [];
+    const hasShamsi = Object.hasOwn(p, 'date_shamsi') && p.date_shamsi !== undefined;
+    if (hasShamsi && !validShamsiDate(p.date_shamsi)) {
+      return { ok: false, reason: 'invalid_frontmatter' };
+    }
+    if (hasDate && hasShamsi && gregorianToJalali(p.date) !== p.date_shamsi) {
+      return { ok: false, reason: 'invalid_frontmatter' };
+    }
+    if (isMove || hasDate || hasShamsi) {
+      const rawExistingDate = !isEmptyProp(existingProps?.date) ? existingProps.date : null;
+      const rawExistingShamsi = !isEmptyProp(existingProps?.date_shamsi)
+        ? existingProps.date_shamsi
+        : null;
+      const effDate = rawExistingDate !== null ? isoDateValue(rawExistingDate) : hasDate ? p.date : '';
+      const effShamsi =
+        rawExistingShamsi !== null
+          ? typeof rawExistingShamsi === 'string'
+            ? rawExistingShamsi.trim()
+            : ''
+          : hasShamsi
+            ? p.date_shamsi
+            : '';
       if (
-        relatedEntries.some(
-          item => typeof item === 'string' && TRIAGE_COMBINING_DIACRITIC_RE.test(item),
-        )
+        effDate &&
+        effShamsi &&
+        (!validShamsiDate(effShamsi) || gregorianToJalali(effDate) !== effShamsi)
       ) {
+        return { ok: false, reason: 'invalid_frontmatter' };
+      }
+    }
+    for (const listKey of ['related', 'aliases', 'tags']) {
+      if (Object.hasOwn(p, listKey) && p[listKey] !== undefined) {
+        if (!Array.isArray(p[listKey]) || p[listKey].some(item => typeof item !== 'string')) {
+          return { ok: false, reason: 'invalid_frontmatter' };
+        }
+      }
+    }
+    if (Object.hasOwn(p, 'related') && p.related !== undefined) {
+      if (p.related.some(item => TRIAGE_COMBINING_DIACRITIC_RE.test(item))) {
         return { ok: false, reason: 'invalid_frontmatter' };
       }
     }
@@ -3323,8 +3368,20 @@ module.exports = class Capture extends Plugin {
 
           const parsedExisting = this.parseExpandNoteContent(sourceBuf.toString('utf8'));
           const existingProps = parsedExisting.ok ? parsedExisting.props : {};
-          const hasFrontmatterPatch = op.frontmatter !== undefined && op.frontmatter !== null;
-          const fmCheck = this.validateTriageFrontmatter(op.frontmatter, existingProps);
+          const hasExplicitFrontmatter = Object.hasOwn(op, 'frontmatter');
+          if (
+            hasExplicitFrontmatter &&
+            (op.frontmatter === null || typeof op.frontmatter !== 'object' || Array.isArray(op.frontmatter))
+          ) {
+            record(entry, 'skipped', 'invalid_frontmatter');
+            continue;
+          }
+          const hasFrontmatterPatch = hasExplicitFrontmatter;
+          const fmCheck = this.validateTriageFrontmatter(
+            hasExplicitFrontmatter ? op.frontmatter : undefined,
+            existingProps,
+            entry.action,
+          );
           if (!fmCheck.ok) {
             record(entry, 'skipped', fmCheck.reason);
             continue;

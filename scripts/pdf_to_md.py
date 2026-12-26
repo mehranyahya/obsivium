@@ -352,59 +352,168 @@ def _canonical_text(text: str) -> str:
     return normalized
 
 
-def _strip_yaml_comment(line: str) -> str:
-    """Strip an unquoted trailing # comment from a single YAML line."""
+def _strip_yaml_comment(
+    line: str,
+    *,
+    allow_block_list_prefix: bool = False,
+    in_flow: bool = False,
+) -> str:
+    """Strip an unquoted trailing # comment from a single YAML line without opening quotes mid-word."""
+    idx = 0
+    n = len(line)
+    if not in_flow and allow_block_list_prefix:
+        ws_end = 0
+        while ws_end < n and line[ws_end].isspace():
+            ws_end += 1
+        if ws_end < n and line[ws_end] == "-" and (ws_end + 1 == n or line[ws_end + 1].isspace()):
+            idx = ws_end + 1
+            while idx < n and line[idx].isspace():
+                idx += 1
+
     in_quote: str | None = None
     escaped = False
-    for idx, ch in enumerate(line):
+    flow_depth = 1 if in_flow else 0
+    at_token_start = True
+    pending_colon = False
+    while idx < n:
+        ch = line[idx]
         if escaped:
             escaped = False
+            idx += 1
             continue
-        if ch == "\\" and in_quote == '"':
-            escaped = True
-            continue
-        if ch in ('"', "'"):
-            if in_quote is None:
-                in_quote = ch
-            elif in_quote == ch:
+        if in_quote is not None:
+            if ch == "\\" and in_quote == '"':
+                escaped = True
+                idx += 1
+                continue
+            if in_quote == "'" and ch == "'" and idx + 1 < n and line[idx + 1] == "'":
+                idx += 2
+                continue
+            if ch == in_quote:
                 in_quote = None
+            idx += 1
             continue
-        if ch == "#" and in_quote is None and (idx == 0 or line[idx - 1].isspace()):
+        if ch == "#" and (idx == 0 or line[idx - 1].isspace()):
             return line[:idx].rstrip()
+        if ch in ('"', "'"):
+            if at_token_start:
+                in_quote = ch
+            at_token_start = False
+            pending_colon = False
+            idx += 1
+            continue
+        if ch in ("[", "{"):
+            flow_depth += 1
+            at_token_start = True
+            pending_colon = False
+        elif ch in ("]", "}"):
+            if flow_depth > 0:
+                flow_depth -= 1
+            at_token_start = False
+            pending_colon = False
+        elif flow_depth > 0:
+            if ch == ",":
+                at_token_start = True
+                pending_colon = False
+            elif ch == ":":
+                pending_colon = True
+                at_token_start = False
+            elif ch.isspace():
+                if pending_colon:
+                    at_token_start = True
+                    pending_colon = False
+            else:
+                at_token_start = False
+                pending_colon = False
+        elif not ch.isspace():
+            at_token_start = False
+        idx += 1
     return line
 
 
-def _scan_flow_delta(text: str, start_stack: list[str] | None = None) -> list[str]:
+def _scan_flow_delta(
+    text: str,
+    start_stack: list[str] | None = None,
+    *,
+    allow_block_list_prefix: bool = False,
+) -> list[str]:
     """Update YAML flow bracket stack ('[' / '{') across a line, rejecting unclosed quotes or mismatches."""
     stack = list(start_stack) if start_stack is not None else []
+    idx = 0
+    n = len(text)
+    if not stack and allow_block_list_prefix:
+        ws_end = 0
+        while ws_end < n and text[ws_end].isspace():
+            ws_end += 1
+        if ws_end < n and text[ws_end] == "-" and (ws_end + 1 == n or text[ws_end + 1].isspace()):
+            idx = ws_end + 1
+            while idx < n and text[idx].isspace():
+                idx += 1
+
     in_quote: str | None = None
     escaped = False
-    for idx, ch in enumerate(text):
+    at_token_start = True
+    pending_colon = False
+    while idx < n:
+        ch = text[idx]
         if escaped:
             escaped = False
+            idx += 1
             continue
-        if ch == "\\" and in_quote == '"':
-            escaped = True
-            continue
-        if ch in ('"', "'"):
-            if in_quote is None:
-                in_quote = ch
-            elif in_quote == ch:
+        if in_quote is not None:
+            if ch == "\\" and in_quote == '"':
+                escaped = True
+                idx += 1
+                continue
+            if in_quote == "'" and ch == "'" and idx + 1 < n and text[idx + 1] == "'":
+                idx += 2
+                continue
+            if ch == in_quote:
                 in_quote = None
+            idx += 1
             continue
-        if ch == "#" and in_quote is None and (idx == 0 or text[idx - 1].isspace()):
+        if ch == "#" and (idx == 0 or text[idx - 1].isspace()):
             break
-        if in_quote is None:
-            if ch in ("[", "{"):
-                stack.append(ch)
-            elif ch == "]":
-                if not stack or stack[-1] != "[":
-                    raise InvalidFrontmatterError("Unexpected or mismatched ']' in YAML frontmatter.")
-                stack.pop()
-            elif ch == "}":
-                if not stack or stack[-1] != "{":
-                    raise InvalidFrontmatterError("Unexpected or mismatched '}' in YAML frontmatter.")
-                stack.pop()
+        if ch in ('"', "'"):
+            if at_token_start:
+                in_quote = ch
+            at_token_start = False
+            pending_colon = False
+            idx += 1
+            continue
+        if ch in ("[", "{"):
+            stack.append(ch)
+            at_token_start = True
+            pending_colon = False
+        elif ch == "]":
+            if not stack or stack[-1] != "[":
+                raise InvalidFrontmatterError("Unexpected or mismatched ']' in YAML frontmatter.")
+            stack.pop()
+            at_token_start = False
+            pending_colon = False
+        elif ch == "}":
+            if not stack or stack[-1] != "{":
+                raise InvalidFrontmatterError("Unexpected or mismatched '}' in YAML frontmatter.")
+            stack.pop()
+            at_token_start = False
+            pending_colon = False
+        elif stack:
+            if ch == ",":
+                at_token_start = True
+                pending_colon = False
+            elif ch == ":":
+                pending_colon = True
+                at_token_start = False
+            elif ch.isspace():
+                if pending_colon:
+                    at_token_start = True
+                    pending_colon = False
+            else:
+                at_token_start = False
+                pending_colon = False
+        elif not ch.isspace():
+            at_token_start = False
+        idx += 1
     if in_quote is not None:
         raise InvalidFrontmatterError("Unclosed quoted string in YAML frontmatter.")
     return stack
@@ -423,71 +532,130 @@ def _validate_flow_mapping(flow_text: str) -> None:
     in_quote: str | None = None
     escaped = False
     nested_stack: list[str] = []
-    for ch in inner:
+    at_token_start = True
+    pending_colon = False
+    idx = 0
+    n = len(inner)
+    while idx < n:
+        ch = inner[idx]
         if escaped:
             buf.append(ch)
             escaped = False
+            idx += 1
             continue
-        if ch == "\\" and in_quote == '"':
-            buf.append(ch)
-            escaped = True
-            continue
-        if ch in ('"', "'"):
-            if in_quote is None:
-                in_quote = ch
-            elif in_quote == ch:
+        if in_quote is not None:
+            if ch == "\\" and in_quote == '"':
+                buf.append(ch)
+                escaped = True
+                idx += 1
+                continue
+            if in_quote == "'" and ch == "'" and idx + 1 < n and inner[idx + 1] == "'":
+                buf.append("''")
+                idx += 2
+                continue
+            if ch == in_quote:
                 in_quote = None
             buf.append(ch)
+            idx += 1
             continue
-        if in_quote is None:
-            if ch in ("[", "{"):
-                nested_stack.append(ch)
-            elif ch == "]":
-                if not nested_stack or nested_stack[-1] != "[":
-                    raise InvalidFrontmatterError(f"Malformed YAML flow mapping: {flow_text!r}")
-                nested_stack.pop()
-            elif ch == "}":
-                if not nested_stack or nested_stack[-1] != "{":
-                    raise InvalidFrontmatterError(f"Malformed YAML flow mapping: {flow_text!r}")
-                nested_stack.pop()
-            elif ch == "," and not nested_stack:
-                entries.append("".join(buf).strip())
-                buf = []
-                continue
+        if ch in ('"', "'"):
+            if at_token_start:
+                in_quote = ch
+            at_token_start = False
+            pending_colon = False
+            buf.append(ch)
+            idx += 1
+            continue
+        if ch in ("[", "{"):
+            nested_stack.append(ch)
+            at_token_start = True
+            pending_colon = False
+        elif ch == "]":
+            if not nested_stack or nested_stack[-1] != "[":
+                raise InvalidFrontmatterError(f"Malformed YAML flow mapping: {flow_text!r}")
+            nested_stack.pop()
+            at_token_start = False
+            pending_colon = False
+        elif ch == "}":
+            if not nested_stack or nested_stack[-1] != "{":
+                raise InvalidFrontmatterError(f"Malformed YAML flow mapping: {flow_text!r}")
+            nested_stack.pop()
+            at_token_start = False
+            pending_colon = False
+        elif ch == "," and not nested_stack:
+            entries.append("".join(buf).strip())
+            buf = []
+            at_token_start = True
+            pending_colon = False
+            idx += 1
+            continue
+        elif ch == ",":
+            at_token_start = True
+            pending_colon = False
+        elif ch == ":":
+            pending_colon = True
+            at_token_start = False
+        elif ch.isspace():
+            if pending_colon:
+                at_token_start = True
+                pending_colon = False
+        else:
+            at_token_start = False
+            pending_colon = False
         buf.append(ch)
+        idx += 1
     if in_quote is not None or nested_stack:
         raise InvalidFrontmatterError(f"Malformed YAML flow mapping: {flow_text!r}")
     entries.append("".join(buf).strip())
-    for idx, entry in enumerate(entries):
+    for idx_e, entry in enumerate(entries):
         if not entry:
-            if idx == len(entries) - 1:
+            if idx_e == len(entries) - 1:
                 continue
             raise InvalidFrontmatterError(f"Empty entry in YAML flow mapping: {flow_text!r}")
         # Check for unquoted ':' separating key and value
         has_colon = False
         q: str | None = None
         esc = False
+        key_at_start = True
         key_buf: list[str] = []
-        for c in entry:
+        k_idx = 0
+        k_len = len(entry)
+        while k_idx < k_len:
+            c = entry[k_idx]
             if esc:
                 key_buf.append(c)
                 esc = False
+                k_idx += 1
                 continue
-            if c == "\\" and q == '"':
-                key_buf.append(c)
-                esc = True
-                continue
-            if c in ('"', "'"):
-                if q is None:
-                    q = c
-                elif q == c:
+            if q is not None:
+                if c == "\\" and q == '"':
+                    key_buf.append(c)
+                    esc = True
+                    k_idx += 1
+                    continue
+                if q == "'" and c == "'" and k_idx + 1 < k_len and entry[k_idx + 1] == "'":
+                    key_buf.append("''")
+                    k_idx += 2
+                    continue
+                if c == q:
                     q = None
                 key_buf.append(c)
+                k_idx += 1
                 continue
-            if c == ":" and q is None:
+            if c in ('"', "'"):
+                if key_at_start:
+                    q = c
+                key_at_start = False
+                key_buf.append(c)
+                k_idx += 1
+                continue
+            if c == ":":
                 has_colon = True
                 break
+            if not c.isspace():
+                key_at_start = False
             key_buf.append(c)
+            k_idx += 1
         if not has_colon or not "".join(key_buf).strip():
             raise InvalidFrontmatterError(f"Malformed entry in YAML flow mapping: {entry!r}")
 
@@ -524,31 +692,66 @@ def _parse_flow_list(flow_text: str) -> list[str]:
     buf: list[str] = []
     in_quote: str | None = None
     escaped = False
-    for ch in inner:
+    at_token_start = True
+    pending_colon = False
+    idx = 0
+    n = len(inner)
+    while idx < n:
+        ch = inner[idx]
         if escaped:
             buf.append(ch)
             escaped = False
+            idx += 1
             continue
-        if ch == "\\" and in_quote == '"':
-            buf.append(ch)
-            escaped = True
-            continue
-        if ch in ('"', "'"):
-            if in_quote is None:
-                in_quote = ch
-            elif in_quote == ch:
+        if in_quote is not None:
+            if ch == "\\" and in_quote == '"':
+                buf.append(ch)
+                escaped = True
+                idx += 1
+                continue
+            if in_quote == "'" and ch == "'" and idx + 1 < n and inner[idx + 1] == "'":
+                buf.append("''")
+                idx += 2
+                continue
+            if ch == in_quote:
                 in_quote = None
             buf.append(ch)
+            idx += 1
             continue
-        if ch == "," and in_quote is None:
+        if ch in ('"', "'"):
+            if at_token_start:
+                in_quote = ch
+            at_token_start = False
+            pending_colon = False
+            buf.append(ch)
+            idx += 1
+            continue
+        if ch == ",":
             token_raw = "".join(buf).strip()
             if token_raw:
                 token = _unquote_yaml_scalar(token_raw).strip()
                 if token:
                     items.append(token)
             buf = []
+            at_token_start = True
+            pending_colon = False
+            idx += 1
             continue
+        if ch in ("[", "{"):
+            at_token_start = True
+            pending_colon = False
+        elif ch == ":":
+            pending_colon = True
+            at_token_start = False
+        elif ch.isspace():
+            if pending_colon:
+                at_token_start = True
+                pending_colon = False
+        else:
+            at_token_start = False
+            pending_colon = False
         buf.append(ch)
+        idx += 1
 
     if in_quote is not None:
         raise InvalidFrontmatterError("Unclosed quote inside YAML flow list.")
@@ -573,24 +776,28 @@ def _parse_yaml_list_block(raw_lines: list[str]) -> list[str]:
     if first_val.startswith("["):
         flow_parts = [first_val]
         for sub in raw_lines[1:]:
-            sub_clean = _strip_yaml_comment(sub).strip()
+            sub_clean = _strip_yaml_comment(sub, in_flow=True).strip()
             if sub_clean:
                 flow_parts.append(sub_clean)
         return _parse_flow_list(" ".join(flow_parts))
 
     if first_val in {"null", "~"}:
-        if any(_strip_yaml_comment(s).strip() for s in raw_lines[1:]):
+        if any(_strip_yaml_comment(s, allow_block_list_prefix=True).strip() for s in raw_lines[1:]):
             raise InvalidFrontmatterError("Unexpected lines after null YAML list.")
         return []
 
     if first_val:
-        if any(_strip_yaml_comment(s).strip() for s in raw_lines[1:]):
+        if any(_strip_yaml_comment(s, allow_block_list_prefix=True).strip() for s in raw_lines[1:]):
             raise InvalidFrontmatterError(f"Unsupported multi-line YAML value after {first_val!r}.")
         scalar = _unquote_yaml_scalar(first_val).strip()
         return [scalar] if scalar else []
 
     # Check if continuation is a multi-line flow list starting on the next line
-    non_empty_subs = [_strip_yaml_comment(s).strip() for s in raw_lines[1:] if _strip_yaml_comment(s).strip()]
+    non_empty_subs = [
+        _strip_yaml_comment(s, allow_block_list_prefix=True).strip()
+        for s in raw_lines[1:]
+        if _strip_yaml_comment(s, allow_block_list_prefix=True).strip()
+    ]
     if not non_empty_subs:
         return []
     if non_empty_subs[0].startswith("{"):
@@ -677,7 +884,7 @@ def parse_frontmatter_document(
             if current_key is None:
                 raise InvalidFrontmatterError("Unexpected indentation before first YAML key.")
             current_lines.append(raw_line)
-            flow_stack = _scan_flow_delta(raw_line, flow_stack)
+            flow_stack = _scan_flow_delta(raw_line, flow_stack, allow_block_list_prefix=True)
 
     if flow_stack:
         raise InvalidFrontmatterError(f"Unclosed {flow_stack[-1]!r} in YAML frontmatter.")
@@ -696,14 +903,19 @@ def parse_frontmatter_document(
             user_blocks.append((key, raw_lines))
             meta[key] = ""
         elif key in _MANAGED_FRONTMATTER_KEYS:
-            if any(_strip_yaml_comment(s).strip() for s in raw_lines[1:]):
+            if any(_strip_yaml_comment(s, allow_block_list_prefix=True).strip() for s in raw_lines[1:]):
                 raise InvalidFrontmatterError(f"Unexpected multi-line structure for key {key!r}.")
             if cleaned_first_val.startswith(("{", "[")):
                 raise InvalidFrontmatterError(f"Expected scalar value for key {key!r}.")
             meta[key] = _unquote_yaml_scalar(val_part)
         else:
             # Preserve arbitrary user-owned keys losslessly; still validate flow mappings/scalars
-            sub_clean = [_strip_yaml_comment(s).strip() for s in raw_lines[1:] if _strip_yaml_comment(s).strip()]
+            in_flow_cont = cleaned_first_val.startswith(("{", "["))
+            sub_clean = [
+                _strip_yaml_comment(s, allow_block_list_prefix=not in_flow_cont, in_flow=in_flow_cont).strip()
+                for s in raw_lines[1:]
+                if _strip_yaml_comment(s, allow_block_list_prefix=not in_flow_cont, in_flow=in_flow_cont).strip()
+            ]
             if cleaned_first_val.startswith("{"):
                 flow_text = " ".join([cleaned_first_val, *sub_clean])
                 _validate_flow_mapping(flow_text)
@@ -1328,11 +1540,33 @@ def is_openai_host(url: str | None) -> bool:
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
+def _redact_url(url: str) -> str:
+    """Strip userinfo, query, and fragment from a URL before emitting it in error messages."""
+    cleaned = str(url).strip()
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+    except ValueError:
+        return "[invalid URL redacted]"
+    netloc = parsed.netloc
+    if "@" in netloc:
+        netloc = netloc.rsplit("@", 1)[1]
+    path = parsed.path
+    if not netloc and "@" in path:
+        slash_idx = path.find("/")
+        at_idx = path.rfind("@", 0, slash_idx if slash_idx != -1 else len(path))
+        if at_idx != -1:
+            path = path[at_idx + 1 :]
+    sanitized = urllib.parse.urlunsplit((parsed.scheme, netloc, path, "", ""))
+    if parsed.query or parsed.fragment:
+        return f"{sanitized} [query/fragment redacted]"
+    return sanitized
+
+
 def _validate_endpoint_scheme(parsed: urllib.parse.SplitResult, raw_url: str, label: str) -> None:
     """Require https:// except for strict loopback http:// endpoints."""
     scheme = parsed.scheme.lower()
     if scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
-        raise ValueError(f"Invalid {label}: {raw_url!r}")
+        raise ValueError(f"Invalid {label}: {_redact_url(raw_url)!r}")
     if scheme == "http":
         host = parsed.hostname.lower().rstrip(".")
         if host not in _LOOPBACK_HOSTS:
@@ -1350,7 +1584,7 @@ def normalize_openai_chat_url(base_url: str) -> str:
     _validate_endpoint_scheme(parsed, base_url, "OpenAI-compatible base URL")
     if parsed.query or parsed.fragment:
         raise ValueError(
-            f"OpenAI-compatible base URL must not include query string or fragment: {base_url!r}"
+            f"OpenAI-compatible base URL must not include query string or fragment: {_redact_url(base_url)!r}"
         )
     path = parsed.path.rstrip("/")
     if not path.endswith("/chat/completions"):
@@ -1404,6 +1638,10 @@ def resolve_gemini_base_url(args: argparse.Namespace, env: Mapping[str, str] | N
         return ""
     parsed = urllib.parse.urlsplit(raw)
     _validate_endpoint_scheme(parsed, raw, "Gemini base URL")
+    if parsed.query or parsed.fragment:
+        raise ValueError(
+            f"Gemini base URL must not include query string or fragment: {_redact_url(raw)!r}"
+        )
     return raw
 
 
@@ -1794,7 +2032,7 @@ class _SameOriginAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
                 raise urllib.error.HTTPError(
                     req.full_url,
                     code,
-                    f"Blocked cross-origin redirect from {req.full_url} to {newurl}",
+                    f"Blocked cross-origin redirect from {_redact_url(req.full_url)} to {_redact_url(newurl)}",
                     headers,
                     io.BytesIO(b""),
                 )
@@ -2043,6 +2281,7 @@ def process_pdf(
     existed_at_preflight: bool | None = None,
     expected_initial_content: str | None = None,
     source_bytes: bytes | None = None,
+    resuming_partial: bool = False,
 ) -> None:
     """Extract remaining chunks of a PDF and update the target Markdown file atomically after every chunk."""
     resolved_vault = VAULT_ROOT if vault_root is None else vault_root
@@ -2083,7 +2322,7 @@ def process_pdf(
     cur_related = list(existing_related or cur_lists.get("related", []))
     initial_disk_body = _canonical_body(existing_body)
     dest_existed_initially = dest.exists() if existed_at_preflight is None else existed_at_preflight
-    expect_existing = start_from_page > 1
+    expect_existing = bool(resuming_partial)
     expected_disk_body = initial_disk_body
     staged_force = bool(force_replace and dest_existed_initially)
     staging_path: Path | None = None
@@ -2157,7 +2396,7 @@ def process_pdf(
         if total_pages <= 0:
             raise RuntimeError(f"PDF has 0 pages: {pdf_path.name}")
 
-        if start_from_page > 1:
+        if resuming_partial:
             _verify_source_snapshot()
             cur_blocks, cur_lists, cur_related = _refresh_from_disk_before_commit(expected_disk_body)
 
@@ -2433,6 +2672,7 @@ def main(argv: list[str] | None = None) -> int:
             bool,
             bool,
             str | None,
+            bool,
         ]
     ] = []
     reserved_paths: set[str] = set()
@@ -2504,6 +2744,7 @@ def main(argv: list[str] | None = None) -> int:
                         True,
                         True,
                         initial_disk_content,
+                        False,
                     )
                 )
                 continue
@@ -2572,6 +2813,7 @@ def main(argv: list[str] | None = None) -> int:
                         False,
                         True,
                         initial_disk_content,
+                        True,
                     )
                 )
                 continue
@@ -2582,7 +2824,7 @@ def main(argv: list[str] | None = None) -> int:
             failed += 1
             continue
 
-        work_items.append((pdf_path, dest, 1, "", [], pdf_sha256, [], {}, bool(args.force), False, None))
+        work_items.append((pdf_path, dest, 1, "", [], pdf_sha256, [], {}, bool(args.force), False, None, False))
 
     if not work_items:
         print(f"Done: 0 extracted, {skipped} skipped, {failed} failed.", flush=True)
@@ -2644,8 +2886,9 @@ def main(argv: list[str] | None = None) -> int:
         force_replace,
         existed_at_preflight,
         initial_disk_content,
+        resuming_partial,
     ) in work_items:
-        action = "resume" if start_page > 1 else "extract"
+        action = "resume" if resuming_partial or start_page > 1 else "extract"
         print(
             f"[{action}] {pdf_path} -> {dest} (from page {start_page}, provider: {provider}, model: {model}, chunk_size: {args.chunk_size})",
             flush=True,
@@ -2700,6 +2943,7 @@ def main(argv: list[str] | None = None) -> int:
                 force_replace=force_replace,
                 existed_at_preflight=existed_at_preflight,
                 expected_initial_content=initial_disk_content,
+                resuming_partial=resuming_partial,
             )
             extracted += 1
         except Exception as exc:

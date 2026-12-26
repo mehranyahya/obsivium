@@ -22,6 +22,7 @@ const SECRET_PATTERNS = [
   ['google_api_key', new RegExp('AI' + 'za[0-9A-Za-z_-]{35}')],
   ['sk_api_key', new RegExp('(?<![A-Za-z0-9_])' + 'sk' + '-[0-9A-Za-z_-]{20,}')],
   ['github_pat', new RegExp('gh' + 'p_[0-9A-Za-z]{36}')],
+  ['github_fine_grained_pat', new RegExp('github' + '_pat_[0-9A-Za-z_]{20,}')],
   ['aws_access_key', new RegExp('AK' + 'IA[0-9A-Z]{16}')],
 ];
 const UNC_PATH_RE = new RegExp(
@@ -59,7 +60,7 @@ function classifyDriveMatch(relPath, line, matchIndex) {
   if (line.slice(ftpStart, ftpStart + 6) === 'ftp://') return 'url_or_escape';
 
   const after = line.slice(matchIndex);
-  if (/^[A-Za-z]:\\(?:r\\n|n|\(|")/.test(after)) return 'url_or_escape';
+  if (/^[A-Za-z]:\\(?:r\\n(?![A-Za-z0-9_])|n(?![A-Za-z0-9_])|\(|")/.test(after)) return 'url_or_escape';
 
   if (relPath === ALLOWED_TEST_FIXTURE_FILE && line.includes(ALLOWED_TEST_FIXTURE_TOKEN)) {
     const tokenPos = line.indexOf(ALLOWED_TEST_FIXTURE_TOKEN);
@@ -119,6 +120,13 @@ function runPythonUnitTests() {
       encoding: 'utf8',
       env: pyEnv,
     });
+  } else if (process.platform !== 'win32' && result.error && result.error.code === 'ENOENT') {
+    runner = 'python3';
+    result = spawnSync('python3', pyArgs, {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env: pyEnv,
+    });
   }
 
   const combined = `${result.stdout || ''}${result.stderr || ''}`;
@@ -141,13 +149,43 @@ function runPythonUnitTests() {
   return { ok: true, summary: `${total}/${total}` };
 }
 
-function findFirstCrLine(buf) {
+function findLineAtOffset(buf, offset) {
   let lineNo = 1;
-  for (let i = 0; i < buf.length; i++) {
-    if (buf[i] === 0x0d) return lineNo;
+  const limit = Math.min(offset, buf.length);
+  for (let i = 0; i < limit; i++) {
     if (buf[i] === 0x0a) lineNo++;
   }
-  return 1;
+  return lineNo;
+}
+
+function hasStrictCrlf(buf) {
+  let crlfCount = 0;
+  let lineNo = 1;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0x0d) {
+      if (i + 1 >= buf.length || buf[i + 1] !== 0x0a) {
+        return { ok: false, reason: 'bare_cr', line: lineNo };
+      }
+      crlfCount++;
+      lineNo++;
+      i++;
+    } else if (buf[i] === 0x0a) {
+      return { ok: false, reason: 'bare_lf', line: lineNo };
+    }
+  }
+  if (crlfCount === 0) {
+    return { ok: false, reason: 'missing_crlf', line: 0 };
+  }
+  return { ok: true, crlfCount };
+}
+
+function redactSecrets(text) {
+  let out = String(text);
+  for (const [, re] of SECRET_PATTERNS) {
+    const globalRe = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+    out = out.replace(globalRe, '[REDACTED]');
+  }
+  return out;
 }
 
 function listTrackedFiles() {
@@ -172,11 +210,20 @@ function scanFiles(files) {
   let batCrlfVerified = false;
 
   for (const relPath of files) {
+    const fullPath = path.join(REPO_ROOT, relPath);
+    if (!fs.existsSync(fullPath)) {
+      findings.push({
+        file: relPath,
+        line: 0,
+        kind: 'missing_tracked_file',
+        text: 'Tracked file from git ls-files is missing on disk',
+      });
+      continue;
+    }
+
     const ext = path.extname(relPath).toLowerCase();
     if (BINARY_EXTENSIONS.has(ext)) continue;
 
-    const fullPath = path.join(REPO_ROOT, relPath);
-    if (!fs.existsSync(fullPath)) continue;
     const stat = fs.statSync(fullPath);
     if (!stat.isFile()) continue;
 
@@ -188,16 +235,22 @@ function scanFiles(files) {
 
     if (ext === '.bat') {
       if (relPath === 'Start-Setup.bat') {
-        if (buf.includes(Buffer.from('\r\n'))) {
+        const crlfCheck = hasStrictCrlf(buf);
+        if (crlfCheck.ok) {
           batCrlfVerified = true;
         } else {
-          findings.push({ file: relPath, line: 0, kind: 'bat_missing_crlf', text: 'Expected CRLF line endings in Start-Setup.bat' });
+          findings.push({
+            file: relPath,
+            line: crlfCheck.line,
+            kind: `bat_${crlfCheck.reason}`,
+            text: `Expected strict CRLF line endings in Start-Setup.bat (${crlfCheck.reason})`,
+          });
         }
       }
     } else if (buf.includes(0x0d)) {
       findings.push({
         file: relPath,
-        line: findFirstCrLine(buf),
+        line: findLineAtOffset(buf, buf.indexOf(0x0d)),
         kind: 'cr_line_ending',
         text: 'File contains CR (\\r) byte(s); expected LF only',
       });
@@ -211,7 +264,7 @@ function scanFiles(files) {
       const lineNo = i + 1;
 
       if (line.includes('\uFFFD')) {
-        findings.push({ file: relPath, line: lineNo, kind: 'replacement_char', text: truncate(line) });
+        findings.push({ file: relPath, line: lineNo, kind: 'replacement_char', text: truncate(redactSecrets(line)) });
       }
 
       DRIVE_PATH_RE.lastIndex = 0;
@@ -223,33 +276,33 @@ function scanFiles(files) {
         } else if (cls === 'baseline_allowlist') {
           baselineAllowed++;
         } else if (cls !== 'url_or_escape') {
-          findings.push({ file: relPath, line: lineNo, kind: `drive_path(${m[0]})`, text: truncate(line) });
+          findings.push({ file: relPath, line: lineNo, kind: `drive_path(${m[0]})`, text: truncate(redactSecrets(line)) });
         }
       }
 
       if (USERS_PATH_RE.test(line)) {
-        findings.push({ file: relPath, line: lineNo, kind: 'users_path', text: truncate(line) });
+        findings.push({ file: relPath, line: lineNo, kind: 'users_path', text: truncate(redactSecrets(line)) });
       }
       if (LIVE_VAULT_RE.test(line)) {
-        findings.push({ file: relPath, line: lineNo, kind: 'live_vault_path', text: truncate(line) });
+        findings.push({ file: relPath, line: lineNo, kind: 'live_vault_path', text: truncate(redactSecrets(line)) });
       }
       if (STANDALONE_LOCAL_TOKEN_RE.test(line)) {
         const allowFn = STANDALONE_TOKEN_ALLOWLIST.get(relPath);
         if (allowFn && allowFn(line)) {
           baselineAllowed++;
         } else {
-          findings.push({ file: relPath, line: lineNo, kind: 'standalone_local_token', text: truncate(line) });
+          findings.push({ file: relPath, line: lineNo, kind: 'standalone_local_token', text: truncate(redactSecrets(line)) });
         }
       }
 
       for (const [kind, re] of SECRET_PATTERNS) {
         if (re.test(line)) {
-          findings.push({ file: relPath, line: lineNo, kind: `secret(${kind})`, text: truncate(line) });
+          findings.push({ file: relPath, line: lineNo, kind: `secret(${kind})`, text: truncate(redactSecrets(line)) });
         }
       }
 
       if (UNC_PATH_RE.test(line)) {
-        findings.push({ file: relPath, line: lineNo, kind: 'unc_path', text: truncate(line) });
+        findings.push({ file: relPath, line: lineNo, kind: 'unc_path', text: truncate(redactSecrets(line)) });
       }
 
       EMAIL_RE.lastIndex = 0;
@@ -258,7 +311,7 @@ function scanFiles(files) {
         if (allowFn && allowFn(line)) {
           baselineAllowed++;
         } else {
-          findings.push({ file: relPath, line: lineNo, kind: `email(${m[0]})`, text: truncate(line) });
+          findings.push({ file: relPath, line: lineNo, kind: `email(${m[0]})`, text: truncate(redactSecrets(line)) });
         }
       }
     }
@@ -294,4 +347,14 @@ function main() {
   process.exit(0);
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  scanFiles,
+  classifyDriveMatch,
+  hasStrictCrlf,
+  redactSecrets,
+  SECRET_PATTERNS,
+};

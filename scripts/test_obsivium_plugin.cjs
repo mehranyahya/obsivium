@@ -3781,11 +3781,10 @@ test('Apply Triage Plan: BOM JSON, CRLF raw-byte SHA-256, ZWNJ sanitization, mov
           source_sha256: sha256Hex(moveContent).toUpperCase(),
           frontmatter: {
             date: '2099-01-01',
-            date_shamsi: '1477-10-11',
+            date_shamsi: '1477-10-12',
             related: ['[[40 Knowledge/Topic A]]', '[[Topic B]]'],
             tags: ['exam', '#important'],
             aliases: ['old alias', 'جست‌وجو'],
-            triage_status: 'deferred',
           },
         },
         {
@@ -3797,8 +3796,8 @@ test('Apply Triage Plan: BOM JSON, CRLF raw-byte SHA-256, ZWNJ sanitization, mov
           frontmatter: {
             date: '2026-12-23',
             date_shamsi: '1405-10-02',
-            related: '[[Topic C]]',
-            tags: 'IDEA',
+            related: ['[[Topic C]]'],
+            tags: ['IDEA'],
             aliases: ['Keep Me', 'New Alias'],
           },
         },
@@ -4691,4 +4690,311 @@ test('local timezone isoDateValue() across obsivium and ivium-dates, Windows exi
     buttons.map(b => b.text),
     ['Quick Capture', 'Expand Note', 'Resume Last Note', 'Show Properties'],
   );
+});
+
+test('Final freeze plugin guards: F04/C01, F05/C02, C03, C04, D04, F10, F11, and messy defer regression', async () => {
+  const tmp = makeTriageTempEnv();
+  try {
+    const projectActive = '---\ntype: project\nstatus: active\n---\n# Proj\n\nBody.\n';
+    const knowledgePlain = '---\ntype: knowledge\n---\n# Know\n\nBody.\n';
+    const datedNote = '---\ntype: knowledge\ndate: 2026-12-20\ndate_shamsi: "1405-09-29"\n---\n# Dated\n';
+    const onlyGregorian = '---\ntype: knowledge\ndate: 2026-12-20\n---\n# OnlyGreg\n';
+    const onlyShamsi = '---\ntype: knowledge\ndate_shamsi: "1405-09-29"\n---\n# OnlyShamsi\n';
+    const mismatchedDates = '---\ntype: knowledge\ndate: 2026-12-20\ndate_shamsi: "1405-09-28"\n---\n# Mismatched\n';
+    const messyInbox =
+      '---\ntype: project\nstatus: bogus\ndate: "not-a-date"\ndate_shamsi: "1405-13-40"\n---\n# Messy\n';
+    const invalidInheritedExercise = '---\ntype: exercise\nstatus: active\n---\n# BadEx\n';
+
+    const initialFiles = {
+      ...loadRealTemplates(),
+      '00 Inbox/proj-active.md': projectActive,
+      '00 Inbox/know.md': knowledgePlain,
+      '00 Inbox/dated.md': datedNote,
+      '00 Inbox/only-greg.md': onlyGregorian,
+      '00 Inbox/only-shamsi.md': onlyShamsi,
+      '00 Inbox/mismatched.md': mismatchedDates,
+      '00 Inbox/messy.md': messyInbox,
+      '00 Inbox/bad-ex.md': invalidInheritedExercise,
+    };
+
+    const notices = [];
+    const env = createObsidianMock({
+      isDesktopApp: true,
+      vaultBasePath: tmp.vaultDir,
+      notices,
+      alwaysUpdateLinks: true,
+      initialFiles,
+    });
+    const { Exported: CapturePlugin } = loadModuleWithMocks(MAIN_JS_PATH, { obsidian: env.obsidian });
+    const plugin = new CapturePlugin(env.app, {});
+    plugin.onload();
+
+    const plan = {
+      version: 1,
+      operations: [
+        // F04/C01: changing project (status: active) -> exercise without valid exercise status MUST fail; status on typeless/knowledge rejected
+        {
+          id: 'c01-inherited-status-mismatch',
+          action: 'move',
+          source: '00 Inbox/proj-active.md',
+          target: '40 Knowledge/EX - Proj.md',
+          source_sha256: sha256Hex(projectActive),
+          frontmatter: { type: 'exercise' },
+        },
+        {
+          id: 'c01-move-inherited-invalid',
+          action: 'move',
+          source: '00 Inbox/bad-ex.md',
+          target: '40 Knowledge/EX - BadEx.md',
+          source_sha256: sha256Hex(invalidInheritedExercise),
+        },
+        {
+          id: 'c01-status-on-knowledge',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: { status: 'active' },
+        },
+
+        // F05/C02: non-array or non-string list items rejected strictly
+        {
+          id: 'c02-related-object',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: { related: [{ link: 'X' }] },
+        },
+        {
+          id: 'c02-aliases-num',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: { aliases: [123] },
+        },
+        {
+          id: 'c02-tags-null',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: { tags: [null] },
+        },
+        {
+          id: 'c02-related-scalar',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: { related: '[[Scalar]]' },
+        },
+        {
+          id: 'c02-tags-scalar',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: { tags: 'idea' },
+        },
+        {
+          id: 'c02-aliases-scalar',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: { aliases: 'Alias' },
+        },
+
+        // C03: Gregorian <-> Jalali mismatch rejected
+        {
+          id: 'c03-patch-pair-mismatch',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: { date: '2026-12-20', date_shamsi: '1405-09-28' },
+        },
+        {
+          id: 'c03-existing-greg-mismatch',
+          action: 'defer',
+          source: '00 Inbox/only-greg.md',
+          source_sha256: sha256Hex(onlyGregorian),
+          frontmatter: { date_shamsi: '1405-09-30' },
+        },
+        {
+          id: 'c03-existing-shamsi-mismatch',
+          action: 'defer',
+          source: '00 Inbox/only-shamsi.md',
+          source_sha256: sha256Hex(onlyShamsi),
+          frontmatter: { date: '2026-12-21' },
+        },
+        {
+          id: 'c03-move-existing-mismatch',
+          action: 'move',
+          source: '00 Inbox/mismatched.md',
+          target: '40 Knowledge/Mismatched.md',
+          source_sha256: sha256Hex(mismatchedDates),
+          frontmatter: { type: 'knowledge' },
+        },
+
+        // C04: strict triage_status validation
+        {
+          id: 'c04-non-defer-action',
+          action: 'move',
+          source: '00 Inbox/know.md',
+          target: '40 Knowledge/Know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: { triage_status: 'deferred' },
+        },
+        {
+          id: 'c04-move-link-action',
+          action: 'move_link',
+          source: '00 Inbox/know.md',
+          target: '40 Knowledge/KnowLink.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: { triage_status: 'deferred' },
+        },
+        {
+          id: 'c04-bad-string',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: { triage_status: 'done' },
+        },
+        {
+          id: 'c04-non-string',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: { triage_status: 42 },
+        },
+
+        // D04: explicit frontmatter: null (and primitives/arrays) rejected
+        {
+          id: 'd04-null-frontmatter',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: null,
+        },
+        {
+          id: 'd04-array-frontmatter',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: [],
+        },
+        {
+          id: 'd04-string-frontmatter',
+          action: 'defer',
+          source: '00 Inbox/know.md',
+          source_sha256: sha256Hex(knowledgePlain),
+          frontmatter: 'invalid',
+        },
+
+        // Valid regression: defer on messy inbox note with invalid legacy status/dates succeeds when only triage_status: deferred is patched
+        {
+          id: 'ok-defer-messy',
+          action: 'defer',
+          source: '00 Inbox/messy.md',
+          source_sha256: sha256Hex(messyInbox),
+          frontmatter: { triage_status: 'deferred' },
+        },
+        // Valid: move changing project -> exercise WITH explicit valid exercise status
+        {
+          id: 'ok-c01-valid-status',
+          action: 'move',
+          source: '00 Inbox/proj-active.md',
+          target: '40 Knowledge/EX - Proj Valid.md',
+          source_sha256: sha256Hex(projectActive),
+          frontmatter: { type: 'exercise', status: 'todo' },
+        },
+        // Valid: matching Gregorian <-> Jalali date pair on move
+        {
+          id: 'ok-c03-valid-dates',
+          action: 'move',
+          source: '00 Inbox/dated.md',
+          target: '40 Knowledge/Dated Valid.md',
+          source_sha256: sha256Hex(datedNote),
+          frontmatter: { type: 'knowledge', date: '2026-12-20', date_shamsi: '1405-09-29' },
+        },
+      ],
+    };
+
+    fs.writeFileSync(tmp.planPath, JSON.stringify(plan, null, 2), 'utf8');
+    const report = await plugin.applyTriagePlan();
+    assert.ok(report);
+    const byId = new Map(report.operations.map(o => [o.id, o]));
+
+    for (const id of [
+      'c01-inherited-status-mismatch',
+      'c01-move-inherited-invalid',
+      'c01-status-on-knowledge',
+      'c02-related-object',
+      'c02-aliases-num',
+      'c02-tags-null',
+      'c02-related-scalar',
+      'c02-tags-scalar',
+      'c02-aliases-scalar',
+      'c03-patch-pair-mismatch',
+      'c03-existing-greg-mismatch',
+      'c03-existing-shamsi-mismatch',
+      'c03-move-existing-mismatch',
+      'c04-non-defer-action',
+      'c04-move-link-action',
+      'c04-bad-string',
+      'c04-non-string',
+      'd04-null-frontmatter',
+      'd04-array-frontmatter',
+      'd04-string-frontmatter',
+    ]) {
+      assert.equal(byId.get(id).status, 'skipped', id);
+      assert.equal(byId.get(id).reason, 'invalid_frontmatter', id);
+    }
+
+    assert.equal(byId.get('ok-defer-messy').status, 'applied');
+    assert.equal(byId.get('ok-defer-messy').reason, 'deferred');
+    const messyFm = mockParseYaml(mockGetFrontMatterInfo(env.state.contents.get('00 Inbox/messy.md')).frontmatter);
+    assert.equal(messyFm.triage_status, 'deferred');
+
+    assert.equal(byId.get('ok-c01-valid-status').status, 'applied');
+    assert.equal(byId.get('ok-c03-valid-dates').status, 'applied');
+
+    // Direct validateTriageFrontmatter(null) also rejects explicit null
+    assert.deepEqual(plugin.validateTriageFrontmatter(null, {}, 'defer'), {
+      ok: false,
+      reason: 'invalid_frontmatter',
+    });
+
+    // F10: Insert RLM skips callout headers (both direct toggleRlmOnLine and editor toggleRlm)
+    for (const header of ['> [!note] Title', '> [!WARNING]+ هشدار', '  > > [!tip]- نکته']) {
+      assert.equal(CapturePlugin.toggleRlmOnLine(header), header);
+    }
+    const calloutEditor = createEditorMock([
+      '> [!note] عنوان یادداشت',
+      '> بدنه فارسی بعد از هدر',
+    ]);
+    calloutEditor.setSelection({ line: 0, ch: 0 }, { line: 1, ch: 10 });
+    plugin.toggleRlm(calloutEditor);
+    assert.equal(calloutEditor.buf[0], '> [!note] عنوان یادداشت');
+    assert.equal(calloutEditor.buf[1], '> \u200Fبدنه فارسی بعد از هدر');
+
+    // F11: Template title substitution and pdfCitation insertion treat $&, $', $1 literally
+    const dollarTitle = "Price $& $' $1";
+    const createdDollar = await plugin.createNote('knowledge', dollarTitle, {
+      host: null,
+      hostProps: {},
+      courseFile: null,
+      pdfCitation: "[[90 Attachments/PDFs/Book $& $' $1.pdf#page=2|صفحه 2]]",
+      hostRelatedLinks: [],
+    });
+    const createdBody = env.state.contents.get(createdDollar.path);
+    assert.ok(createdBody.includes(`# ${dollarTitle}`), `Expected literal title, got: ${createdBody}`);
+    assert.ok(
+      createdBody.includes("Source: [[90 Attachments/PDFs/Book $& $' $1.pdf#page=2|صفحه 2]]"),
+      `Expected literal pdfCitation, got: ${createdBody}`,
+    );
+    const mergedDollar = plugin.mergeTemplateBody('', '# {{title}}\n\n## Notes\n', dollarTitle);
+    assert.equal(typeof mergedDollar, 'string');
+    assert.equal(
+      plugin.mergeTemplateBody('', '# {{title}}\n\n## {{title}}\n', dollarTitle).includes(`## ${dollarTitle}`),
+      true,
+    );
+  } finally {
+    tmp.cleanup();
+  }
 });

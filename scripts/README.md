@@ -8,14 +8,16 @@ Keep your live Syncthing vault (`obsivium/`) **outside** the Git working tree (f
 
 ## Features
 
-- Dual backend support: **Native Gemini** (`google-genai`) and **OpenAI-compatible** HTTP APIs (standard library `urllib.request`, zero extra HTTP dependencies). Non-loopback `http://` base URLs are rejected for both backends (`https://` required except strict loopback `localhost`, `127.0.0.1`, or `::1`). `_SameOriginAuthRedirectHandler` blocks cross-origin credential redirects on the **OpenAI-compatible `urllib` transport only** (not native `google-genai`).
+- Dual backend support: **Native Gemini** (`google-genai`) and **OpenAI-compatible** HTTP APIs (standard library `urllib.request`, zero extra HTTP dependencies). Non-loopback `http://` base URLs are rejected for both backends (`https://` required except strict loopback `localhost`, `127.0.0.1`, or `::1`). Query strings and fragments are rejected on both OpenAI-compatible and Gemini base URLs, with userinfo, query strings, and fragments redacted from validation error messages. `_SameOriginAuthRedirectHandler` blocks cross-origin credential redirects on the **OpenAI-compatible `urllib` transport only** (not native `google-genai`).
 - In-memory page chunking via `pypdf` (`--chunk-size`, default `6` pages). Large Gemini chunks (`> 15 MB`) stage temporarily in the external OS temp directory (never inside `obsivium/`), poll until `ACTIVE`, and delete the remote upload in `finally`.
-- Exponential backoff retries (up to 3 attempts) on transient `429`, `5xx`, timeout, and socket errors; immediate fail-fast on non-transient `4xx` errors.
+- Exponential backoff retries (`MAX_RETRIES = 3`: up to 3 retries / 4 total attempts) on transient `429`, `5xx`, timeout, and socket errors; immediate fail-fast on non-transient `4xx` errors.
 - Pure-Python Gregorian-to-Jalali conversion (`date_shamsi` in ASCII zero-padded `YYYY-MM-DD`, matching `ivium-dates`).
 - Atomic UTF-8 LF writes: existing extracts update atomically via an adjacent `.ocr-*.tmp` file and `os.replace()`, while brand-new files publish atomically via hard link (`os.link`) or fall back to direct exclusive no-overwrite creation (`O_CREAT | O_EXCL`, mode `0o600` on POSIX) when hard links are unsupported — with automatic orphan `.tmp` cleanup on failure (compatible with Syncthing `*.tmp` ignore rules).
 - Machine-readable `PROGRESS:<extracted>/<total>` and `OUTPUT:<vault-relative-md-path>` lines consumed by the `obsivium` Obsidian plugin.
 
 ## Installation
+
+Requires **Python 3.9+**.
 
 ```bash
 pip install -r scripts/requirements.txt

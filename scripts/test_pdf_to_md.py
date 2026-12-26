@@ -2452,6 +2452,150 @@ class PdfToMdTests(unittest.TestCase):
                 self.assertIn("--force", err)
                 self.assertEqual(dest.read_text(encoding="utf-8"), original)
 
+    def test_unquoted_yaml_apostrophe_and_colon_preserved_under_force(self) -> None:
+        pdf_path = self.attachments / "obrien.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4\nobrien")
+        dest = self.output_dir / "obrien.md"
+        original = (
+            "---\n"
+            "type: pdf-extract\n"
+            'source_pdf: "[[90 Attachments/PDFs/obrien.pdf]]"\n'
+            f'source_sha256: "{pdf_to_md.compute_file_sha256(pdf_path)}"\n'
+            "total_pages: 1\n"
+            "extracted_pages: 1\n"
+            "status: complete\n"
+            "author: O'Brien\n"
+            "title: Part 1: O'Brien\n"
+            "tags: [O'Brien, 'a, b', 'O''Brien']\n"
+            "meta: {author: O'Brien, title: 'Part 1: O''Brien'}\n"
+            "related: []\n"
+            "---\n\n# obrien\n"
+        )
+        dest.write_text(original, encoding="utf-8", newline="\n")
+
+        meta, _blocks, user_lists, _body = pdf_to_md.parse_frontmatter_document(original, strict=True)
+        self.assertEqual(meta["author"], "O'Brien")
+        self.assertEqual(meta["title"], "Part 1: O'Brien")
+        self.assertEqual(user_lists["tags"], ["O'Brien", "a, b", "O'Brien"])
+
+        # Unclosed quoted scalars and mid-flow unclosed quotes still fail strictly
+        for bad in (
+            "---\ntype: pdf-extract\nauthor: 'O'Brien\n---\n",
+            '---\ntype: pdf-extract\ntitle: "unclosed\n---\n',
+            "---\ntype: pdf-extract\ntags: [O'Brien, 'unclosed]\n---\n",
+            "---\ntype: pdf-extract\nmeta: {a: O'Brien, b: 'unclosed}\n---\n",
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(pdf_to_md.InvalidFrontmatterError):
+                    pdf_to_md.parse_frontmatter_document(bad, strict=True)
+
+        mods = _install_fake_modules(
+            {"obrien.pdf": 1},
+            fake_client=_RecordingClient(lambda **_kw: "[[PAGE:1]]\nFresh O'Brien extract"),
+        )
+        code, out, err = self._run_main(
+            [str(pdf_path), "--force"],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods,
+        )
+        self.assertEqual(code, 0, msg=err)
+        self.assertIn("OUTPUT:50 Library/PDF Extracts/obrien.md", out.splitlines())
+        updated_text = dest.read_text(encoding="utf-8")
+        self.assertIn("author: O'Brien", updated_text)
+        self.assertIn("title: Part 1: O'Brien", updated_text)
+        self.assertIn("Fresh O'Brien extract", updated_text)
+
+    def test_resume_partial_extract_with_zero_extracted_pages(self) -> None:
+        pdf_path = self.attachments / "zero-partial.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4\nzero")
+        dest = self.output_dir / "zero-partial.md"
+        dest.write_text(
+            "---\n"
+            "type: pdf-extract\n"
+            'source_pdf: "[[90 Attachments/PDFs/zero-partial.pdf]]"\n'
+            f'source_sha256: "{pdf_to_md.compute_file_sha256(pdf_path)}"\n'
+            "total_pages: 2\n"
+            "extracted_pages: 0\n"
+            "status: partial\n"
+            "related:\n"
+            '  - "[[Keep Link]]"\n'
+            "---\n\n# zero-partial\n\nSource PDF: [[90 Attachments/PDFs/zero-partial.pdf]]\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        mods = _install_fake_modules(
+            {"zero-partial.pdf": 2},
+            fake_client=_RecordingClient(
+                lambda **_kw: "[[PAGE:1]]\nPage one\n\n[[PAGE:2]]\nPage two"
+            ),
+        )
+        code, out, err = self._run_main(
+            [str(pdf_path), "--chunk-size", "2"],
+            env={"GEMINI_API_KEY": "test-key"},
+            modules=mods,
+        )
+        self.assertEqual(code, 0, msg=err)
+        self.assertIn("PROGRESS:2/2", out.splitlines())
+        self.assertIn("OUTPUT:50 Library/PDF Extracts/zero-partial.md", out.splitlines())
+        meta, related, body, _blocks, _lists = pdf_to_md.read_existing_extract_full(dest)
+        self.assertEqual(meta["status"], "complete")
+        self.assertEqual(meta["extracted_pages"], "2")
+        self.assertEqual(related, ["[[Keep Link]]"])
+        self.assertIn("Page one", body)
+        self.assertIn("Page two", body)
+
+    def test_url_redaction_and_gemini_query_fragment_rejection(self) -> None:
+        secret_query = "tok_secret_query_value_999"
+        secret_frag = "frag_secret_value_888"
+        secret_user = "usr_secret_777"
+        secret_pass = "pwd_secret_666"
+
+        self.assertEqual(
+            pdf_to_md._redact_url(
+                f"https://{secret_user}:{secret_pass}@proxy.example.ir:8443/v1?api_key={secret_query}#{secret_frag}"
+            ),
+            "https://proxy.example.ir:8443/v1 [query/fragment redacted]",
+        )
+        self.assertEqual(
+            pdf_to_md._redact_url(f"ftp://{secret_user}:{secret_pass}@bad.example.ir/v1?k={secret_query}"),
+            "ftp://bad.example.ir/v1 [query/fragment redacted]",
+        )
+        self.assertEqual(
+            pdf_to_md._redact_url("https://proxy.example.ir/v1"),
+            "https://proxy.example.ir/v1",
+        )
+        self.assertEqual(pdf_to_md._redact_url("https://[invalid"), "[invalid URL redacted]")
+
+        pdf_path = self.attachments / "url-redact.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4\nurl")
+        cases = (
+            ("openai", f"https://{secret_user}:{secret_pass}@proxy.example.ir/v1?key={secret_query}"),
+            ("openai", f"https://proxy.example.ir/v1#{secret_frag}"),
+            ("gemini", f"https://{secret_user}:{secret_pass}@gemini.example.ir/v1?key={secret_query}"),
+            ("gemini", f"https://gemini.example.ir/v1#{secret_frag}"),
+            ("gemini", f"ftp://{secret_user}:{secret_pass}@gemini.example.ir/v1?key={secret_query}"),
+        )
+        for prov, bad_url in cases:
+            with self.subTest(provider=prov, bad_url=bad_url):
+                code, _out, err = self._run_main(
+                    [str(pdf_path), "--provider", prov, "--base-url", bad_url],
+                    env={"GEMINI_API_KEY": "k", "PDF_API_KEY": "k"},
+                )
+                self.assertNotEqual(code, 0)
+                self.assertEqual(len([l for l in err.splitlines() if l.strip()]), 1)
+                for secret in (secret_query, secret_frag, secret_user, secret_pass):
+                    self.assertNotIn(secret, err)
+                self.assertIn("redacted", err)
+
+        with self.assertRaises(ValueError) as ctx:
+            pdf_to_md.resolve_gemini_base_url(
+                pdf_to_md.parse_args([]),
+                env={"GEMINI_BASE_URL": f"https://gemini.example.ir/v1?key={secret_query}#{secret_frag}"},
+            )
+        self.assertNotIn(secret_query, str(ctx.exception))
+        self.assertNotIn(secret_frag, str(ctx.exception))
+        self.assertIn("[query/fragment redacted]", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
